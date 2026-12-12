@@ -160,3 +160,4 @@
 .docPay__qr { width: 92px; height: 92px; image-rendering: pixelated; flex-shrink: 0; }
 .docPay__txt { font-size: 10px; color: #555; line-height: 1.5; }
 .docPay__title { font-weight: 900; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: #111; margin-bottom: 3px; }
+.docTableHead .right { text-align: right; }

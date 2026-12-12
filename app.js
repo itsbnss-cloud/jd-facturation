@@ -1214,7 +1214,7 @@ function renderDocHTML(d){
     <div class="doc">
       <div class="docHeader">
         <div class="docBrand">
-          <img src="./crayonjd.svg" alt="" onerror="this.style.display='none'">
+          <img src="./crayonjd.png" alt="" onerror="this.style.display='none'">
           <div>
             <div class="docBrand__name">${escapeHTML(S.brand || S.legalName || "—")}</div>
             <div class="docBrand__meta">${escapeHTML(brandMeta)}</div>
