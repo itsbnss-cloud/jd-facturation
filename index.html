@@ -124,6 +124,9 @@
                 </div>
               </div>
 
+              <div class="card card--pad" style="margin-top:14px" id="urssafCard"></div>
+              <div class="card card--pad" style="margin-top:14px" id="capsCard"></div>
+
               <div class="card card--pad" style="margin-top:14px">
                 <div class="card__title">Actions rapides</div>
                 <div class="stack">
@@ -153,6 +156,7 @@
                     <select id="docType">
                       <option value="quote">Devis</option>
                       <option value="invoice">Facture</option>
+                      <option value="credit" disabled>Avoir</option>
                     </select>
                   </div>
 
@@ -167,7 +171,7 @@
                     <input id="docDate" type="date" />
                   </div>
 
-                  <div class="field">
+                  <div class="field" id="dueField">
                     <label id="dueLabel">Échéance</label>
                     <input id="dueDate" type="date" />
                   </div>
@@ -291,6 +295,7 @@
                   <option value="all">Tous types</option>
                   <option value="quote">Devis</option>
                   <option value="invoice">Factures</option>
+                  <option value="credit">Avoirs</option>
                 </select>
                 <select id="historyStatus">
                   <option value="all">Tous statuts</option>
@@ -419,8 +424,17 @@
                   <input id="sPayTerms" placeholder="Virement bancaire, espèces…" />
                 </div>
                 <div class="field field--full">
-                  <label>IBAN / BIC (affiché sur les factures)</label>
-                  <input id="sIban" placeholder="FR76 …  —  BIC …" />
+                  <label>IBAN (affiché sur les factures + QR code de paiement)</label>
+                  <input id="sIban" placeholder="FR76 3000 6000 0112 3456 7890 189" />
+                </div>
+                <div class="field">
+                  <label>BIC</label>
+                  <input id="sBic" placeholder="AGRIFRPP" />
+                </div>
+                <div class="field">
+                  <label>Titulaire du compte</label>
+                  <input id="sHolder" placeholder="Prénom NOM" />
+                  <div class="help">Vide = ton nom légal.</div>
                 </div>
                 <div class="field">
                   <label>Pénalités de retard</label>
@@ -435,6 +449,37 @@
                   <label>Mentions / pied de page libre (option)</label>
                   <textarea id="sFooter" rows="2" placeholder="Autres mentions…"></textarea>
                 </div>
+
+                <div class="field field--full"><div class="hr" style="margin:6px 0"></div><div class="card__title" style="margin:0">URSSAF &amp; plafonds</div></div>
+                <div class="field">
+                  <label>Taux de cotisations URSSAF (%)</label>
+                  <input id="sUrssafRate" type="number" min="0" step="0.1" placeholder="ex : 24.6" />
+                  <div class="help">Le taux exact figure sur ton espace autoentrepreneur.urssaf.fr (il change selon les années).</div>
+                </div>
+                <div class="field">
+                  <label>Versement libératoire de l'impôt (%)</label>
+                  <input id="sTaxVL" type="number" min="0" step="0.1" placeholder="0 si tu n'as pas opté" />
+                </div>
+                <div class="field">
+                  <label>Déclaration URSSAF</label>
+                  <select id="sDeclFreq">
+                    <option value="month">Mensuelle</option>
+                    <option value="quarter">Trimestrielle</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Plafond micro-entreprise (€)</label>
+                  <input id="sCapMicro" type="number" min="0" step="100" />
+                </div>
+                <div class="field">
+                  <label>Seuil franchise TVA (€)</label>
+                  <input id="sCapVat" type="number" min="0" step="100" />
+                </div>
+                <div class="field">
+                  <label>Seuil majoré franchise TVA (€)</label>
+                  <input id="sCapVatHigh" type="number" min="0" step="100" />
+                </div>
+                <div class="field field--full"><div class="help">Les seuils évoluent : vérifie-les chaque année sur urssaf.fr / impots.gouv.fr.</div></div>
               </div>
               <div class="actionsBar">
                 <span class="muted" id="settingsCheck"></span>
@@ -539,6 +584,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="./qrcode.js"></script>
   <script src="./html2pdf.bundle.min.js"></script>
   <script src="./app.js"></script>
 </body>

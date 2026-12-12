@@ -471,3 +471,22 @@ table.table .muted { font-size: 12px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ── v3.1 : URSSAF, plafonds, relances ── */
+.alert__btns { display: flex; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
+.declGrid { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.declGrid div { display: flex; justify-content: space-between; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 13px; }
+.declGrid div:first-child { border-top: none; }
+.declGrid span { color: var(--muted); }
+.declGrid b { font-variant-numeric: tabular-nums; }
+.declGrid__total { background: var(--ink); color: var(--cream); }
+.declGrid .declGrid__total span { color: rgba(248,236,214,0.7); }
+.declGrid .declGrid__total b { color: var(--accent); font-size: 15px; }
+.capRow { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.capRow:first-of-type { border-top: none; padding-top: 0; }
+.bar { height: 8px; border-radius: 99px; background: rgba(10,10,10,0.07); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 99px; background: var(--ink); transition: width .8s var(--ease); }
+.bar--warn i { background: var(--accent); }
+.bar--over i { background: var(--danger); }
+.help a { color: var(--ink); font-weight: 600; }
+@media (max-width: 640px) { .alert__btns { width: 100%; } }

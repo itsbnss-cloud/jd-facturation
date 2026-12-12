@@ -153,3 +153,10 @@
 .docTableHead > div:first-child { color: #ffae00; }
 .totalsLine--grand, .totalsLine:last-child { color: #ffae00 !important; }
 .docNotes { border-left-color: #ffae00; }
+
+/* ── v3.1 : QR de paiement, titres longs ── */
+.docType__title--long { font-size: 30px; }
+.docPay { display: flex; align-items: center; gap: 14px; margin-top: 14px; padding: 12px 14px; border: 1px solid #ebebeb; border-radius: 10px; }
+.docPay__qr { width: 92px; height: 92px; image-rendering: pixelated; flex-shrink: 0; }
+.docPay__txt { font-size: 10px; color: #555; line-height: 1.5; }
+.docPay__title { font-weight: 900; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: #111; margin-bottom: 3px; }
