@@ -1,18 +1,22 @@
-/* JD Facturation – Refonte (local-only)
-   - Devis + Factures
-   - PDF (html2pdf)
-   - Gmail compose pré-rempli (sans pièce jointe auto)
-   - Stockage local + export/import
+/* JD Facturation – v3 (local-only)
+   - Devis + factures, enregistrement automatique
+   - Numérotation continue attribuée à l'émission (pas de trou)
+   - Statuts : brouillon → émise/envoyé → payée / accepté / refusé / annulée
+   - Factures émises verrouillées
+   - Vrai PDF (html2pdf), Gmail pré-rempli
+   - Tableau de bord CA encaissé (URSSAF), impayés, retards
+   - Livre des recettes CSV, sauvegarde JSON
 */
 
 const $ = (id)=>document.getElementById(id);
 
-const STORAGE_KEY = "jd.billing.v2";
-const DRAFT_KEY   = "jd.billing.draft";
-let   draftTimer   = null;
-let   previewTimer = null;
+const STORAGE_KEY      = "jd.billing.v2";
+const LEGACY_DRAFT_KEY = "jd.billing.draft";
 const HISTORY_PAGE_SIZE = 50;
-let   historyPage  = 0;
+const DEFAULT_VAT_MENTION = "TVA non applicable, art. 293 B du CGI";
+const DEFAULT_LATE_FEE = "trois fois le taux d'intérêt légal";
+const BACKUP_REMINDER_DAYS = 7;
+
 const DEFAULTS = {
   settings: {
     brand: "Jeune Designer Studio",
@@ -25,10 +29,13 @@ const DEFAULTS = {
     address: "",
     vatMode: "exempt",
     vatRate: 20,
-    vatMention: "TVA non applicable, art. 293 B du CGI",
+    vatMention: DEFAULT_VAT_MENTION,
     payTerms: "",
+    iban: "",
+    payDelay: 30,
+    quoteValidity: 30,
     lateFee: "",
-    recoveryFee: "40 € (si client pro)",
+    recoveryFee: "40 €",
     footer: ""
   },
   template: {
@@ -36,735 +43,1211 @@ const DEFAULTS = {
     body:
 `Bonjour {client},
 
-Veuillez trouver ci-joint votre {type} {no}.
-Date : {date}
-Total : {total}
+Veuillez trouver ci-joint votre {type} n° {no} du {date}.
+Montant : {total}
+{echeance}
 
 Cordialement,
 {brand}`
   },
-  counters: { quote: 1, invoice: 1 },
+  counters: { quote: 1, invoice: 1 }, // legacy (v2)
+  seq: {},                            // dernier numéro émis par "type-année"
+  seqInit: false,
   history: [],
-  clients: []
+  clients: [],
+  lastExportAt: null,
+  currentId: null
 };
 
-let store = loadStore();
+const TYPE_LABEL = { quote: "Devis", invoice: "Facture" };
 
-let editorState = emptyDoc("quote");
+let store = loadStore();
+let doc = null;
+let currentRoute = "dashboard";
+let saveTimer = null;
+let previewTimer = null;
+let historyPage = 0;
+let payTargetId = null;
+let clientModalFromEditor = false;
+let clientEditingId = null;
 
 init();
 
+/* =========================================================
+   Init
+========================================================= */
 function init(){
-  // Topbar export/import
+  // Topbar
   $("btnExport").addEventListener("click", exportJSON);
-  const btnExport2 = $("btnExport2");
-  if(btnExport2) btnExport2.addEventListener("click", exportJSON);
   $("importFile").addEventListener("change", importJSON);
 
-  // Sidebar routes
-  document.querySelectorAll(".nav__item").forEach(btn=>{
-    btn.addEventListener("click", ()=> route(btn.dataset.route));
-  });
-
-  // Mobile preview toggle
-  const btnTogglePreview = $("btnTogglePreview");
-  if(btnTogglePreview){
-    btnTogglePreview.addEventListener("click", ()=>{
-      const right = document.querySelector(".editor__right");
-      right.classList.toggle("mob-visible");
-      btnTogglePreview.textContent = right.classList.contains("mob-visible") ? "▲ Masquer l'aperçu" : "Voir l'aperçu ▼";
-    });
-  }
+  // Navigation
+  document.querySelectorAll("[data-route]").forEach(b=> b.addEventListener("click", ()=> route(b.dataset.route)));
+  document.querySelectorAll("[data-route-go]").forEach(b=> b.addEventListener("click", ()=> route(b.dataset.routeGo)));
+  document.querySelectorAll("[data-new]").forEach(b=> b.addEventListener("click", ()=> newDoc(b.dataset.new)));
 
   // Mobile menu
-  const btnMenu = $("btnMenu");
   const overlay = $("overlay");
-  const closeMenu = ()=>{
-    document.body.classList.remove("menu-open");
-    if(overlay) overlay.hidden = true;
-  };
-  const openMenu = ()=>{
-    document.body.classList.add("menu-open");
-    if(overlay) overlay.hidden = false;
-  };
-  if(btnMenu) btnMenu.addEventListener("click", ()=>{
-    document.body.classList.contains("menu-open") ? closeMenu() : openMenu();
+  const closeMenu = ()=>{ document.body.classList.remove("menu-open"); overlay.hidden = true; };
+  $("btnMenu").addEventListener("click", ()=>{
+    if(document.body.classList.contains("menu-open")) closeMenu();
+    else { document.body.classList.add("menu-open"); overlay.hidden = false; }
   });
-  if(overlay) overlay.addEventListener("click", closeMenu);
-  // close menu after navigation on mobile
-  document.querySelectorAll(".nav__item,[data-go]").forEach(el=>{
-    el.addEventListener("click", ()=>{
-      if(window.matchMedia("(max-width: 860px)").matches) closeMenu();
-    });
+  overlay.addEventListener("click", closeMenu);
+  document.querySelectorAll(".nav__item, .sidebar [data-new]").forEach(el=> el.addEventListener("click", ()=>{
+    if(window.matchMedia("(max-width: 860px)").matches) closeMenu();
+  }));
+
+  // Mobile preview toggle
+  $("btnTogglePreview").addEventListener("click", ()=>{
+    const right = document.querySelector(".editor__right");
+    right.classList.toggle("mob-visible");
+    $("btnTogglePreview").textContent = right.classList.contains("mob-visible") ? "▲ Masquer l'aperçu" : "Voir l'aperçu ▼";
   });
 
+  initEditor();
+  initHistory();
+  initClients();
+  initSettings();
+  initPayModal();
 
-
-  initClientsUI();
-
-  // Dashboard shortcuts
-  document.querySelectorAll("[data-go]").forEach(btn=>{
-    btn.addEventListener("click", ()=> route(btn.dataset.go));
-  });
-
-  // Editor hooks
-  $("docType").addEventListener("change", ()=>{
-    editorState.type = $("docType").value;
-    syncEditorToUI(); setLockedUI(editorState.status==="final");
-    scheduleDraftSave();
-  });
-
-  // TVA toggle (par document)
-  const vatToggle = $("vatToggle");
-  if(vatToggle){
-    vatToggle.addEventListener("change", ()=>{
-      editorState.vatEnabled = vatToggle.checked;
-      if(!vatToggle.checked){
-        $("taxRate").value = "0";
-        editorState.taxRate = "0";
-      }else{
-        const pref = String(store.settings.vatRate ?? 20);
-        if(toNum(editorState.taxRate)===0) $("taxRate").value = pref;
-        editorState.taxRate = $("taxRate").value;
-      }
-      renderPreview();
-      scheduleDraftSave();
-    });
-  }
-
-  // steppers remise/acompte
-  const bindStep = (minusId, plusId, key)=>{
-    const minus = $(minusId), plus = $(plusId), inp = $(key);
-    if(!minus || !plus || !inp) return;
-    const bump = (d)=>{
-      const next = Math.max(0, round2(toNum(inp.value) + d));
-      inp.value = String(next);
-      editorState[key] = inp.value;
-      renderPreview();
-      scheduleDraftSave();
-      inp.focus();
-      inp.select();
-    };
-    minus.addEventListener("click", ()=> bump(-5));
-    plus.addEventListener("click", ()=> bump(5));
-  };
-  bindStep("discMinus","discPlus","discount");
-  bindStep("depMinus","depPlus","deposit");
-
-  ["docNo","docDate","docDue","cName","cEmail","cAddress","discount","deposit","notes","taxRate"].forEach(id=>{
-    $(id).addEventListener("input", ()=>{
-      editorState[id] = $(id).value;
-      schedulePreview();
-      scheduleDraftSave();
-    });
-  });
-
-  $("btnAutoNo").addEventListener("click", ()=>{
-    const clientName = $("cName").value || editorState.cName || "";
-    editorState.docNo = nextNumber(editorState.type, clientName);
-    $("docNo").value = editorState.docNo;
-    renderPreview();
-    scheduleDraftSave();
-  });
-
-  $("btnAddLine").addEventListener("click", ()=>{
-    editorState.lines.push({ desc:"Prestation", qty:1, price:0 });
-    renderLines();
-    renderPreview();
-    scheduleDraftSave();
-  });
-
-  $("btnReset").addEventListener("click", ()=>{
-    editorState = emptyDoc(editorState.type);
-    syncEditorToUI(); setLockedUI(editorState.status==="final");
-    toast("Formulaire réinitialisé");
-  });
-
-  $("btnSave").addEventListener("click", ()=>{
-    saveCurrentToHistory();
-  });
-
-  $("btnPdf").addEventListener("click", async ()=>{
-    const ok = await downloadCurrentPDF();
-    if(ok) toast("PDF téléchargé ✅");
-  });
-
-  $("btnSend").addEventListener("click", async ()=>{
-    await sendFlow();
-  });
-
-  $("btnConvert").addEventListener("click", ()=>{
-    convertCurrentQuoteToInvoice();
-  });
-
-  // History
-  $("historyFilter").addEventListener("change", ()=>{ historyPage=0; renderHistory(); });
-  $("historySearch").addEventListener("input",  ()=>{ historyPage=0; renderHistory(); });
-  $("btnClearHistory").addEventListener("click", ()=>{
-    if(!confirm("Vider l'historique ?")) return;
-    store.history = [];
-    saveStore();
-    renderAll();
-    toast("Historique vidé");
-  });
-
-  // Settings
-  $("btnSaveSettings").addEventListener("click", ()=>{
-    store.settings.brand = $("sBrand").value.trim();
-    store.settings.legalName = $("sLegalName").value.trim();
-    store.settings.status = $("sStatus").value.trim();
-    store.settings.siret = $("sSiret").value.trim();
-    store.settings.ape = $("sApe").value.trim();
-    store.settings.email = $("sEmail").value.trim();
-    store.settings.phone = $("sPhone").value.trim();
-    store.settings.address = $("sAddress").value.trim();
-
-    store.settings.vatMode = $("sVatMode").value;
-    store.settings.vatRate = toNum($("sVatRate").value);
-    store.settings.vatMention = $("sVatMention").value.trim() || "TVA non applicable, art. 293 B du CGI";
-
-    store.settings.payTerms = $("sPayTerms").value.trim();
-    store.settings.lateFee = $("sLateFee").value.trim();
-    store.settings.recoveryFee = $("sRecoveryFee").value.trim();
-
-    store.settings.footer = $("sFooter").value.trim();
-    saveStore();
-    renderPreview();
-    toast("Paramètres sauvegardés");
-  });
-
-  $("btnResetTemplate").addEventListener("click", ()=>{
-    store.template = structuredClone(DEFAULTS.template);
-    syncSettingsToUI();
-    saveStore();
-    toast("Template réinitialisé");
-  });
-
-  $("btnSaveTemplate").addEventListener("click", ()=>{
-    store.template.subject = $("tSubject").value;
-    store.template.body = $("tBody").value;
-    saveStore();
-    toast("Template sauvegardé");
-  });
-
-  // Keyboard shortcuts
+  // Raccourcis clavier
   document.addEventListener("keydown", e=>{
-    if((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey){
-      if(e.key==="s"){ e.preventDefault(); saveCurrentToHistory(); }
-      if(e.key==="p"){ e.preventDefault(); downloadCurrentPDF().then(ok=>{ if(ok) toast("PDF téléchargé ✅","ok"); }); }
+    if((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase()==="s"){
+      e.preventDefault();
+      if(currentRoute==="editor"){ flushSave(true); toast("Enregistré ✅","ok"); }
     }
+    if(e.key==="Escape"){ closeClientModal(); closePayModal(); }
   });
 
-  // New client shortcut button (in editor)
-  const btnNewClientShortcut = $("btnNewClientShortcut");
-  if(btnNewClientShortcut) btnNewClientShortcut.addEventListener("click", ()=> route("clients"));
+  // Sauvegarde avant fermeture
+  window.addEventListener("beforeunload", ()=> flushSave());
+  document.addEventListener("visibilitychange", ()=>{ if(document.hidden) flushSave(); });
 
-  // popstate (bouton retour/suivant)
+  // Retour / suivant
   window.addEventListener("popstate", e=>{
-    const r = e.state?.route || "dashboard";
-    route(r, {silent:true, push:false, force:true});
+    route(e.state?.route || hashRoute() || "dashboard", {push:false});
   });
 
-  // Initial UI — lire le hash si présent
-  const VALID_ROUTES = ["dashboard","quote","invoice","history","clients","settings"];
-  const hashRoute = window.location.hash.slice(1);
-  const initRoute = VALID_ROUTES.includes(hashRoute) ? hashRoute : "dashboard";
-  history.replaceState({route: initRoute}, "", "#" + initRoute);
-  route(initRoute, {silent:true, push:false});
-  // Pre-fill editor with one line
-  if(editorState.lines.length === 0) editorState.lines.push({ desc:"Prestation", qty:1, price:0 });
-  syncSettingsToUI();
-  syncEditorToUI(); setLockedUI(editorState.status==="final");
-  renderAll();
+  // Totaux à jour (après migration)
+  store.history.forEach(syncEntry);
 
-  // Restore draft if any
-  try{
-    const raw = localStorage.getItem(DRAFT_KEY);
-    if(raw){
-      const draft = JSON.parse(raw);
-      if(draft && (draft.cName || (draft.lines && draft.lines.length > 1) || draft.docNo)){
-        editorState = draft;
-        syncEditorToUI(); setLockedUI(editorState.status==="final");
-      }
-    }
-  }catch(e){ /* ignore */ }
-  setAutoSaveStatus("saved");
+  // Document courant
+  const cur = store.currentId && findEntry(store.currentId);
+  doc = cur ? structuredClone(cur.data) : emptyDoc("invoice");
+
+  // Route initiale
+  let r = hashRoute();
+  if(r==="quote" || r==="invoice"){
+    if(!cur || cur.data.type!==r) doc = emptyDoc(r);
+    r = "editor";
+  }
+  if(!["dashboard","editor","history","clients","settings"].includes(r)) r = "dashboard";
+  history.replaceState({route:r}, "", "#"+r);
+  route(r, {push:false});
 }
 
-function route(name, {silent=false, push=true, force=false}={}){
-  // Guard : avertir si brouillon non sauvegardé et on quitte l'éditeur
-  if(!force){
-    const inEditor = $("view-editor").classList.contains("is-active");
-    const goEditor = name==="quote" || name==="invoice";
-    if(inEditor && !goEditor && hasDraft()){
-      if(!confirm("Tu as un brouillon non enregistré. Quitter l'éditeur ?")){
-        return;
-      }
-    }
-  }
+function hashRoute(){ return window.location.hash.slice(1); }
 
-  if(!silent && push) history.pushState({route: name}, "", "#" + name);
+/* =========================================================
+   Routing
+========================================================= */
+function route(name, {push=true}={}){
+  if(currentRoute==="editor" && name!=="editor") flushSave();
+  currentRoute = name;
+  if(push && hashRoute()!==name) history.pushState({route:name}, "", "#"+name);
 
-  // active nav
-  document.querySelectorAll(".nav__item").forEach(b=>b.classList.toggle("is-active", b.dataset.route===name));
-  // show view
   document.querySelectorAll(".view").forEach(v=>v.classList.remove("is-active"));
+  document.querySelectorAll(".nav__item").forEach(b=>{
+    const active = b.dataset.route===name || (name==="editor" && b.dataset.new===doc?.type && doc?.status==="draft");
+    b.classList.toggle("is-active", !!active);
+  });
 
-  if(name==="quote" || name==="invoice"){
+  if(name==="editor"){
     $("view-editor").classList.add("is-active");
-    editorState.type = name;
-    $("docType").value = name;
-    syncEditorToUI(); setLockedUI(editorState.status==="final");
-    renderPreview();
-    setPageTitle(name==="quote" ? "Nouveau devis" : "Nouvelle facture", "Crée, télécharge, envoie via Gmail");
+    syncEditorToUI();
+    const isNew = doc.status==="draft" && !findEntry(doc.id);
+    const title = isNew ? (doc.type==="quote" ? "Nouveau devis" : "Nouvelle facture")
+                        : `${TYPE_LABEL[doc.type]} ${doc.docNo || "(brouillon)"}`;
+    setPageTitle(title, "Enregistrement automatique");
   } else if(name==="history"){
     $("view-history").classList.add("is-active");
-    setPageTitle("Historique", "Tous tes devis & factures enregistrés localement");
+    setPageTitle("Historique", "Tous tes devis & factures");
     renderHistory();
-  } else if(name==="settings"){
-    $("view-settings").classList.add("is-active");
-    setPageTitle("Paramètres", "Ton identité + templates d'email");
-    syncSettingsToUI();
   } else if(name==="clients"){
     $("view-clients").classList.add("is-active");
     setPageTitle("Clients", "Carnet d'adresses");
+    renderClients();
+  } else if(name==="settings"){
+    $("view-settings").classList.add("is-active");
+    setPageTitle("Paramètres", "Tes mentions légales + modèle d'email");
+    syncSettingsToUI();
   } else {
     $("view-dashboard").classList.add("is-active");
-    setPageTitle("Tableau de bord", "Vue rapide (local)");
+    setPageTitle("Tableau de bord", "Vue d'ensemble");
     renderDashboard();
   }
-
-  if(!silent) window.scrollTo({top:0, behavior:"smooth"});
+  window.scrollTo({top:0});
 }
 
 function setPageTitle(title, meta){
   $("pageTitle").textContent = title;
-  $("pageMeta").textContent = meta;
+  $("pageMeta").textContent = meta || "";
 }
 
-/* -------------------------
-   Data
-------------------------- */
+/* =========================================================
+   Store + migration
+========================================================= */
 function loadStore(){
+  let s;
   try{
     const raw = localStorage.getItem(STORAGE_KEY);
-    if(!raw) return structuredClone(DEFAULTS);
-    const parsed = JSON.parse(raw);
-    // Merge defaults
-    return deepMerge(structuredClone(DEFAULTS), parsed);
+    s = deepMerge(structuredClone(DEFAULTS), raw ? JSON.parse(raw) : {});
   }catch(e){
     console.warn("store load error", e);
-    return structuredClone(DEFAULTS);
+    s = structuredClone(DEFAULTS);
+  }
+  migrate(s);
+  try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); }catch(e){}
+  return s;
+}
+
+function migrate(s){
+  if(!Array.isArray(s.history)) s.history = [];
+  if(!Array.isArray(s.clients)) s.clients = [];
+  if(!s.seq || typeof s.seq!=="object") s.seq = {};
+  if(s.settings.recoveryFee==="40 € (si client pro)") s.settings.recoveryFee = "40 €";
+
+  s.history.forEach(h=>{
+    const d = h.data || (h.data = {});
+    h.id = h.id || d.id || uid();
+    d.id = h.id;
+    d.type = d.type || h.type || "invoice";
+    d.docNo = d.docNo || h.no || "";
+    if(!Array.isArray(d.lines)) d.lines = [];
+    if(d.status==="final") d.status = "sent";
+    if(!d.status) d.status = "draft";
+    // v2 : un document numéroté était déjà transmis au client → émis
+    if(d.status==="draft" && d.docNo){ d.status = "sent"; d.issuedAt = d.issuedAt || d.finalizedAt || h.createdAt || null; }
+    if(!d.clientType) d.clientType = "particulier";
+    h.type = d.type; h.no = d.docNo; h.status = d.status;
+    h.updatedAt = h.updatedAt || h.createdAt || new Date().toISOString();
+  });
+
+  // Ancien brouillon stocké à part (v2)
+  try{
+    const raw = localStorage.getItem(LEGACY_DRAFT_KEY);
+    if(raw){
+      const d = JSON.parse(raw);
+      const hasStuff = d && (d.cName || (d.lines||[]).some(l=>toNum(l.price)>0));
+      if(hasStuff && !d.docNo){
+        d.id = uid(); d.status = "draft";
+        s.history.unshift({ id:d.id, type:d.type||"quote", no:"", status:"draft", createdAt:new Date().toISOString(), updatedAt:new Date().toISOString(), client:d.cName||"", total:0, data:d });
+      }
+      localStorage.removeItem(LEGACY_DRAFT_KEY);
+    }
+  }catch(e){}
+
+  // Compteurs v2 → séquences par année (une seule fois)
+  if(!s.seqInit){
+    const y = new Date().getFullYear();
+    ["quote","invoice"].forEach(t=>{
+      const key = `${t}-${y}`;
+      const fromHist = maxSeqInHistory(s.history, t, y);
+      const legacy = Math.max(0, toNum(s.counters?.[t]) - 1);
+      s.seq[key] = Math.max(s.seq[key]||0, fromHist, legacy);
+    });
+    s.seqInit = true;
   }
 }
+
 function saveStore(){
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  try{
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    return true;
+  }catch(e){
+    console.error(e);
+    toast("Impossible d'enregistrer (stockage plein ?) — exporte une sauvegarde", "error");
+    return false;
+  }
 }
 
 function deepMerge(a,b){
   for(const k of Object.keys(b||{})){
-    if(b[k] && typeof b[k]==="object" && !Array.isArray(b[k])){
-      a[k] = deepMerge(a[k]||{}, b[k]);
-    }else{
-      a[k] = b[k];
-    }
+    if(b[k] && typeof b[k]==="object" && !Array.isArray(b[k])) a[k] = deepMerge(a[k]&&typeof a[k]==="object"?a[k]:{}, b[k]);
+    else a[k] = b[k];
   }
   return a;
 }
 
+function findEntry(id){ return store.history.find(h=>h.id===id) || null; }
+
+function syncEntry(h){
+  const d = h.data;
+  h.type = d.type;
+  h.no = d.docNo || "";
+  h.date = d.docDate;
+  h.client = d.cName || "";
+  h.email = d.cEmail || "";
+  h.status = d.status;
+  h.total = calcTotals(d).total;
+}
+
+/* =========================================================
+   Documents
+========================================================= */
 function emptyDoc(type){
-  const today = new Date();
-  const yyyy = today.getFullYear();
-  const mm = String(today.getMonth()+1).padStart(2,"0");
-  const dd = String(today.getDate()).padStart(2,"0");
-  return {
+  const d = {
+    id: uid(),
     type,
     status: "draft",
-    finalizedAt: null,
     docNo: "",
-    docDate: `${yyyy}-${mm}-${dd}`,
-    serviceDate: "",
+    docDate: todayISO(),
     dueDate: "",
+    dueAuto: true,
+    cName: "", cEmail: "", cAddress: "",
+    clientId: "", clientType: "particulier", clientVat: "",
     vatEnabled: null,
-    clientVat: "",
-    docDue: type==="quote" ? "Validité 30 jours" : "",
-    cName: "",
-    cEmail: "",
-    cAddress: "",
-    taxRate: "0",
+    taxRate: String(store.settings.vatRate ?? 20),
     discount: "0",
     deposit: "0",
     notes: "",
-    lines: []
+    quoteRef: "",
+    lines: [{ desc:"", qty:1, price:0 }],
+    issuedAt: null, sentAt: null, paidAt: null, payMethod: "", cancelledAt: null
   };
+  d.dueDate = defaultDue(d);
+  return d;
 }
 
+function defaultDue(d){
+  const days = d.type==="quote" ? toNum(store.settings.quoteValidity||30) : toNum(store.settings.payDelay);
+  return addDays(d.docDate || todayISO(), days);
+}
+
+function vatOn(d){
+  return (d.vatEnabled===null || d.vatEnabled===undefined) ? (store.settings.vatMode||"exempt")==="standard" : !!d.vatEnabled;
+}
+
+function isLocked(d){
+  if(d.type==="invoice") return d.status!=="draft";
+  return ["accepted","refused","cancelled"].includes(d.status);
+}
+
+function hasContent(d){
+  return !!(d.cName||"").trim()
+    || !!(d.notes||"").trim()
+    || (d.lines||[]).some(l=> toNum(l.price)>0 || (l.desc||"").trim());
+}
+
+function isOverdue(d){
+  return d.type==="invoice" && d.status==="sent" && d.dueDate && d.dueDate < todayISO();
+}
+
+function statusInfo(d){
+  if(isOverdue(d)) return { label:"En retard", cls:"late" };
+  switch(d.status){
+    case "draft":     return { label:"Brouillon", cls:"draft" };
+    case "sent":      return d.type==="invoice" ? { label:"À encaisser", cls:"sent" } : { label:"Envoyé", cls:"sent" };
+    case "paid":      return { label:"Payée", cls:"paid" };
+    case "accepted":  return { label:"Accepté", cls:"paid" };
+    case "refused":   return { label:"Refusé", cls:"cancel" };
+    case "cancelled": return { label: d.type==="invoice" ? "Annulée" : "Annulé", cls:"cancel" };
+    default:          return { label:d.status, cls:"draft" };
+  }
+}
+function statusBadge(d){
+  const s = statusInfo(d);
+  return `<span class="badge badge--${s.cls}">${escapeHTML(s.label)}</span>`;
+}
+function typeBadge(t){
+  return t==="quote" ? `<span class="badge badge--q">Devis</span>` : `<span class="badge badge--i">Facture</span>`;
+}
+
+/* ---------- Numérotation ---------- */
 function clientAcronym(name){
   if(!name || !name.trim()) return "";
-  return name.trim()
-    .split(/\s+/)
-    .map(w => w[0])
-    .join("")
-    .toUpperCase()
-    .slice(0, 4);
+  return name.normalize("NFD").replace(/[̀-ͯ]/g,"")
+    .split(/[^A-Za-z0-9]+/).filter(Boolean)
+    .map(w=>w[0]).join("").toUpperCase().slice(0,4);
 }
 
-function nextNumber(type, clientName){
-  const yyyy = new Date().getFullYear();
+function parseNo(no){
+  const m = String(no||"").match(/(\d{4})-(\d+)$/);
+  return m ? { year:Number(m[1]), n:Number(m[2]) } : null;
+}
+
+function maxSeqInHistory(hist, type, year){
+  let max = 0;
+  hist.forEach(h=>{
+    const d = h.data || {};
+    if((d.type||h.type)!==type) return;
+    const p = parseNo(d.docNo || h.no);
+    if(p && p.year===year) max = Math.max(max, p.n);
+  });
+  return max;
+}
+
+function docYear(d){
+  const y = Number(String(d.docDate||"").slice(0,4));
+  return y > 2000 ? y : new Date().getFullYear();
+}
+
+function formatNo(type, clientName, year, n){
   const prefix = type==="quote" ? "DEV" : "FAC";
-  const acro   = clientAcronym(clientName);
-  const n      = store.counters[type] || 1;
-  const no     = acro
-    ? `${acro}-${prefix}-${yyyy}-${String(n).padStart(4,"0")}`
-    : `${prefix}-${yyyy}-${String(n).padStart(4,"0")}`;
-  store.counters[type] = n + 1;
-  saveStore();
-  return no;
+  const acro = clientAcronym(clientName);
+  const core = `${prefix}-${year}-${String(n).padStart(4,"0")}`;
+  return acro ? `${acro}-${core}` : core;
 }
 
-/* -------------------------
-   UI Sync
-------------------------- */
-function syncEditorToUI(){
-  $("editorTitle").textContent = editorState.type==="quote" ? "Devis" : "Facture";
-  $("docType").value = editorState.type;
+function peekNumber(d){
+  const y = docYear(d);
+  const n = Math.max(store.seq[`${d.type}-${y}`]||0, maxSeqInHistory(store.history, d.type, y)) + 1;
+  return formatNo(d.type, d.cName, y, n);
+}
 
-  $("docNo").value = editorState.docNo || "";
-  $("docNo").disabled = false;
-  $("docDate").value = editorState.docDate || "";
-  $("docDue").value = editorState.docDue || "";
+function takeNumber(d){
+  const y = docYear(d);
+  const key = `${d.type}-${y}`;
+  const n = Math.max(store.seq[key]||0, maxSeqInHistory(store.history, d.type, y)) + 1;
+  store.seq[key] = n;
+  return formatNo(d.type, d.cName, y, n);
+}
 
-  $("cName").value = editorState.cName || "";
-  $("cEmail").value = editorState.cEmail || "";
-  $("cAddress").value = editorState.cAddress || "";
-
-  // TVA: par défaut, on prend le réglage Paramètres, sauf si override du document
-  const prefVatEnabled = (store.settings.vatMode || "exempt") === "standard";
-  const enabled = (editorState.vatEnabled === null || editorState.vatEnabled === undefined) ? prefVatEnabled : !!editorState.vatEnabled;
-  if($("vatToggle")) $("vatToggle").checked = enabled;
-
-  if(enabled){
-    const rate = String(toNum(editorState.taxRate) || toNum(store.settings.vatRate) || 20);
-    $("taxRate").value = rate;
-    editorState.taxRate = rate;
-  }else{
-    $("taxRate").value = "0";
-    editorState.taxRate = "0";
+/* ---------- Enregistrement ---------- */
+function persistDoc(){
+  clearTimeout(saveTimer); saveTimer = null;
+  if(!doc) return;
+  let h = findEntry(doc.id);
+  if(!h){
+    if(doc.status==="draft" && !hasContent(doc)){ setSaveStatus("saved"); return; }
+    h = { id: doc.id, createdAt: new Date().toISOString() };
+    store.history.unshift(h);
   }
-  $("discount").value = editorState.discount ?? "0";
-  $("deposit").value = editorState.deposit ?? "0";
-  $("notes").value = editorState.notes || "";
+  doc.updatedAt = new Date().toISOString();
+  h.data = structuredClone(doc);
+  h.updatedAt = doc.updatedAt;
+  syncEntry(h);
+  store.currentId = doc.id;
+  if(saveStore()) setSaveStatus("saved");
+}
 
-  // Show Devis→Facture only when editing a quote
-  const btnConvert = $("btnConvert");
-  if(btnConvert) btnConvert.style.display = editorState.type==="quote" ? "" : "none";
+function scheduleSave(){
+  setSaveStatus("saving");
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(persistDoc, 500);
+}
 
+function flushSave(force=false){
+  if(saveTimer || force) persistDoc();
+}
+
+/* Sauvegarde d'un document quelconque (depuis l'historique par ex.) */
+function saveDocObj(d){
+  if(doc && doc.id===d.id) { doc = d; persistDoc(); }
+  else {
+    let h = findEntry(d.id);
+    if(!h){ h = { id:d.id, createdAt:new Date().toISOString() }; store.history.unshift(h); }
+    d.updatedAt = new Date().toISOString();
+    h.data = structuredClone(d); h.updatedAt = d.updatedAt; syncEntry(h);
+    saveStore();
+  }
+}
+
+function setSaveStatus(state){
+  const el = $("autoSaveStatus");
+  el.dataset.state = state;
+  el.querySelector(".autoSaveStatus__text").textContent = state==="saving" ? "Enregistrement…" : "Enregistré";
+}
+
+/* ---------- Actions sur documents ---------- */
+function newDoc(type){
+  flushSave();
+  if(doc && doc.status==="draft" && !hasContent(doc) && !findEntry(doc.id)){
+    doc.type = type;
+    if(doc.dueAuto) doc.dueDate = defaultDue(doc);
+  } else {
+    doc = emptyDoc(type);
+  }
+  route("editor");
+}
+
+function openDoc(id){
+  flushSave();
+  const h = findEntry(id);
+  if(!h) return;
+  doc = structuredClone(h.data);
+  store.currentId = doc.id; saveStore();
+  route("editor");
+}
+
+function validateForIssue(d){
+  const S = store.settings;
+  const missing = [];
+  if(!S.legalName) missing.push("nom légal");
+  if(!S.siret) missing.push("SIRET");
+  if(!S.address) missing.push("adresse");
+  if(missing.length) return `Complète d'abord tes Paramètres : ${missing.join(", ")}`;
+  if(!(d.cName||"").trim()) return "Nom du client manquant";
+  if(d.type==="invoice" && !(d.cAddress||"").trim()) return "Adresse du client manquante (obligatoire sur une facture)";
+  if(!(d.lines||[]).some(l=>(l.desc||"").trim())) return "Ajoute au moins une prestation avec une description";
+  if(d.dueDate && d.docDate && d.dueDate < d.docDate) return "L'échéance est avant la date du document";
+  return "";
+}
+
+/* Émet le document courant (attribue le numéro). Renvoie true si émis/déjà émis. */
+function ensureIssued(){
+  if(doc.status!=="draft") return true;
+  const err = validateForIssue(doc);
+  if(err){ toast(err, "error"); return false; }
+
+  if(doc.type==="invoice"){
+    // Chronologie : pas de facture datée avant la dernière émise
+    const last = store.history
+      .filter(h=>h.id!==doc.id && h.data.type==="invoice" && h.data.status!=="draft")
+      .map(h=>h.data.docDate).filter(Boolean).sort().pop();
+    if(last && doc.docDate < last){
+      if(!confirm(`La date (${formatFR(doc.docDate)}) est antérieure à ta dernière facture émise (${formatFR(last)}).\nLes factures doivent rester chronologiques.\n\nOK = mettre la date d'aujourd'hui`)) return false;
+      doc.docDate = todayISO();
+      if(doc.dueAuto) doc.dueDate = defaultDue(doc);
+    }
+    const no = peekNumber(doc);
+    if(!confirm(`Émettre la facture n° ${no} ?\n\nUne fois émise, elle n'est plus modifiable (obligation légale).\nPour corriger ensuite : Annuler puis Dupliquer.`)) return false;
+  }
+
+  doc.docNo = takeNumber(doc);
+  doc.status = "sent";
+  doc.issuedAt = new Date().toISOString();
+  ensureClientSaved(doc);
+  persistDoc();
+  syncEditorToUI();
+  setPageTitle(`${TYPE_LABEL[doc.type]} ${doc.docNo}`, "Enregistrement automatique");
+  toast(`${TYPE_LABEL[doc.type]} n° ${doc.docNo} émis ✅`, "ok");
+  return true;
+}
+
+function deleteDocById(id){
+  const h = findEntry(id);
+  if(!h) return;
+  const d = h.data;
+  if(d.type==="invoice" && d.status!=="draft"){ toast("Une facture émise ne se supprime pas : annule-la", "error"); return; }
+  const label = d.docNo ? `${TYPE_LABEL[d.type]} ${d.docNo}` : `ce brouillon${d.cName?` (${d.cName})`:""}`;
+  if(!confirm(`Supprimer ${label} ?`)) return;
+  store.history = store.history.filter(x=>x.id!==id);
+  if(doc && doc.id===id){ doc = emptyDoc(d.type); clearTimeout(saveTimer); saveTimer=null; }
+  saveStore();
+  toast("Supprimé");
+}
+
+function cancelCurrent(){
+  const msg = doc.type==="invoice"
+    ? `Annuler la facture ${doc.docNo} ?\n\nElle reste dans l'historique et son numéro n'est pas réutilisé.\nSi le client l'a déjà reçue, le plus propre est d'émettre ensuite une facture d'avoir.`
+    : `Annuler le devis ${doc.docNo} ?`;
+  if(!confirm(msg)) return;
+  doc.status = "cancelled";
+  doc.cancelledAt = new Date().toISOString();
+  persistDoc(); syncEditorToUI(); toast("Annulé");
+}
+
+function setQuoteStatus(status){
+  doc.status = status;
+  if(status==="accepted") doc.acceptedAt = new Date().toISOString();
+  persistDoc(); syncEditorToUI();
+  toast(status==="refused" ? "Devis marqué refusé" : "Devis marqué accepté");
+}
+
+function reopenQuote(){
+  doc.status = "sent";
+  persistDoc(); syncEditorToUI(); toast("Devis remis en cours");
+}
+
+function duplicateDoc(src){
+  const copy = structuredClone(src);
+  Object.assign(copy, {
+    id: uid(), status:"draft", docNo:"", docDate: todayISO(), dueAuto:true,
+    issuedAt:null, sentAt:null, paidAt:null, payMethod:"", cancelledAt:null, acceptedAt:null, quoteRef:""
+  });
+  copy.dueDate = defaultDue(copy);
+  return copy;
+}
+
+function duplicateCurrent(){
+  flushSave();
+  doc = duplicateDoc(doc);
+  persistDoc();
+  route("editor");
+  toast("Copie créée (brouillon)");
+}
+
+function convertToInvoice(){
+  if(doc.type!=="quote") return;
+  // Une facture existe déjà pour ce devis ?
+  if(doc.docNo){
+    const existing = store.history.find(h=>h.data.type==="invoice" && h.data.quoteRef===doc.docNo && h.data.status!=="cancelled");
+    if(existing){
+      if(confirm(`Une facture existe déjà pour ce devis (${existing.data.docNo || "brouillon"}). L'ouvrir ?`)) openDoc(existing.id);
+      return;
+    }
+  }
+  if(!ensureIssued()) return;
+  doc.status = "accepted";
+  doc.acceptedAt = doc.acceptedAt || new Date().toISOString();
+  persistDoc();
+  const quoteNo = doc.docNo;
+  const inv = duplicateDoc(doc);
+  inv.type = "invoice";
+  inv.quoteRef = quoteNo;
+  inv.dueDate = defaultDue(inv);
+  doc = inv;
+  persistDoc();
+  route("editor");
+  toast(`Facture brouillon créée depuis le devis ${quoteNo}`, "ok");
+}
+
+function ensureClientSaved(d){
+  const name = (d.cName||"").trim();
+  if(!name) return;
+  let c = d.clientId && getClient(d.clientId);
+  if(!c) c = (store.clients||[]).find(x=>(x.name||"").trim().toLowerCase()===name.toLowerCase());
+  if(c){
+    d.clientId = c.id;
+    // complète les infos manquantes du carnet
+    let changed = false;
+    if(!c.email && d.cEmail){ c.email = d.cEmail; changed = true; }
+    if(!c.address && d.cAddress){ c.address = d.cAddress; changed = true; }
+    if(!c.vat && d.clientVat){ c.vat = d.clientVat; changed = true; }
+    if(changed){ c.updatedAt = new Date().toISOString(); saveStore(); }
+    return;
+  }
+  c = { id:uid(), name, email:d.cEmail||"", address:d.cAddress||"", type:d.clientType||"particulier", vat:d.clientVat||"", updatedAt:new Date().toISOString() };
+  store.clients.unshift(c);
+  d.clientId = c.id;
+  saveStore();
+}
+
+/* =========================================================
+   Éditeur
+========================================================= */
+const FIELD_MAP = {
+  docDate:"docDate", dueDate:"dueDate",
+  cName:"cName", cEmail:"cEmail", cAddress:"cAddress", cType:"clientType", cVat:"clientVat",
+  taxRate:"taxRate", discount:"discount", deposit:"deposit", notes:"notes"
+};
+
+function initEditor(){
+  Object.entries(FIELD_MAP).forEach(([id,key])=>{
+    $(id).addEventListener("input", ()=>{
+      doc[key] = $(id).value;
+      if(id==="dueDate") doc.dueAuto = false;
+      if(id==="docDate" && doc.dueAuto){ doc.dueDate = defaultDue(doc); $("dueDate").value = doc.dueDate; }
+      if(id==="cName" && doc.status==="draft") updateDocNoField();
+      if(id==="cType") renderPreview();
+      onEdit();
+    });
+  });
+
+  $("docType").addEventListener("change", ()=>{
+    if(doc.status!=="draft"){ $("docType").value = doc.type; return; }
+    doc.type = $("docType").value;
+    if(doc.dueAuto) doc.dueDate = defaultDue(doc);
+    syncEditorToUI();
+    onEdit();
+  });
+
+  $("vatToggle").addEventListener("change", ()=>{
+    doc.vatEnabled = $("vatToggle").checked;
+    if(doc.vatEnabled && toNum(doc.taxRate)===0) doc.taxRate = String(store.settings.vatRate ?? 20);
+    $("taxRate").value = doc.taxRate;
+    $("taxRateField").hidden = !doc.vatEnabled;
+    onEdit();
+  });
+
+  $("btnAddLine").addEventListener("click", ()=>{
+    doc.lines.push({ desc:"", qty:1, price:0 });
+    renderLines();
+    onEdit();
+    const all = $("lines").querySelectorAll('textarea[data-k="desc"]');
+    all[all.length-1]?.focus();
+  });
+
+  $("presetPick").addEventListener("change", ()=>{
+    const v = $("presetPick").value;
+    $("presetPick").value = "";
+    if(!v) return;
+    const p = getPresets().find(x=>x.desc===v);
+    if(!p) return;
+    // remplace la ligne vide initiale si elle est vierge
+    const blank = doc.lines.length===1 && !doc.lines[0].desc && !toNum(doc.lines[0].price);
+    if(blank) doc.lines = [];
+    doc.lines.push({ desc:p.desc, qty:1, price:p.price });
+    renderLines();
+    onEdit();
+  });
+
+  $("clientPick").addEventListener("change", ()=>{
+    const c = getClient($("clientPick").value);
+    if(c) applyClientToDoc(c);
+  });
+
+  $("btnNewClientShortcut").addEventListener("click", ()=> openClientModal(null, true));
+}
+
+function onEdit(){
+  schedulePreview();
+  scheduleSave();
+}
+
+function schedulePreview(){
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(renderPreview, 100);
+}
+
+function syncEditorToUI(){
+  const d = doc;
+  const isQ = d.type==="quote";
+  $("editorTitle").textContent = isQ ? "Devis" : "Facture";
+  $("docType").value = d.type;
+  updateDocNoField();
+  $("docDate").value = d.docDate || "";
+  $("dueLabel").textContent = isQ ? "Valable jusqu'au" : "Date limite de paiement";
+  $("dueDate").value = d.dueDate || "";
+
+  $("cName").value = d.cName || "";
+  $("cEmail").value = d.cEmail || "";
+  $("cAddress").value = d.cAddress || "";
+  $("cType").value = d.clientType || "particulier";
+  $("cVat").value = d.clientVat || "";
+
+  const on = vatOn(d);
+  $("vatToggle").checked = on;
+  $("taxRate").value = d.taxRate ?? "0";
+  $("taxRateField").hidden = !on;
+  $("discount").value = d.discount ?? "0";
+  $("deposit").value = d.deposit ?? "0";
+  $("notes").value = d.notes || "";
+
+  renderClientPick();
+  renderPresetPick();
   renderLines();
+  renderStatusBar();
+  renderActions();
+  applyLock();
   renderPreview();
+  autosizeAll();
 }
 
-function syncSettingsToUI(){
-  $("sBrand").value = store.settings.brand || "";
-  $("sLegalName").value = store.settings.legalName || "";
-  $("sStatus").value = store.settings.status || "";
-  $("sSiret").value = store.settings.siret || "";
-  $("sApe").value = store.settings.ape || "";
-  $("sEmail").value = store.settings.email || "";
-  $("sPhone").value = store.settings.phone || "";
-  $("sAddress").value = store.settings.address || "";
-
-  $("sVatMode").value = store.settings.vatMode || "exempt";
-  $("sVatRate").value = String(store.settings.vatRate ?? 20);
-  $("sVatMention").value = store.settings.vatMention || "TVA non applicable, art. 293 B du CGI";
-
-  $("sPayTerms").value = store.settings.payTerms || "";
-  $("sLateFee").value = store.settings.lateFee || "";
-  $("sRecoveryFee").value = store.settings.recoveryFee || "40 € (si client pro)";
-
-  $("sFooter").value = store.settings.footer || "";
-
-  $("tSubject").value = store.template.subject || "";
-  $("tBody").value = store.template.body || "";
+function updateDocNoField(){
+  const inp = $("docNo");
+  if(doc.docNo){
+    inp.value = doc.docNo;
+    $("docNoHelp").textContent = doc.issuedAt ? `Émis le ${formatFR(doc.issuedAt.slice(0,10))}.` : "";
+  } else {
+    inp.value = "";
+    inp.placeholder = `${peekNumber(doc)} (à l'émission)`;
+    $("docNoHelp").textContent = "Attribué automatiquement quand tu télécharges ou envoies le document.";
+  }
 }
 
-/* -------------------------
-   Lines
-------------------------- */
+function renderStatusBar(){
+  $("docStatus").innerHTML = statusBadge(doc);
+  const note = $("lockNote");
+  let txt = "";
+  if(doc.type==="invoice" && doc.status==="sent") txt = isOverdue(doc)
+    ? `Échéance dépassée depuis le ${formatFR(doc.dueDate)}. Relance le client, puis marque-la payée à réception.`
+    : "Facture émise : verrouillée. Marque-la payée quand tu reçois le règlement.";
+  else if(doc.status==="paid") txt = `Payée le ${formatFR(doc.paidAt)}${doc.payMethod?` (${doc.payMethod})`:""}.`;
+  else if(doc.status==="cancelled") txt = "Document annulé. Utilise « Dupliquer » pour repartir de son contenu.";
+  else if(doc.status==="accepted") txt = "Devis accepté.";
+  else if(doc.status==="refused") txt = "Devis refusé.";
+  else if(doc.type==="quote" && doc.status==="sent") txt = "Devis envoyé : tu peux encore le modifier (même numéro).";
+  note.textContent = txt;
+  note.hidden = !txt;
+  note.classList.toggle("lockNote--late", isOverdue(doc));
+}
+
+function applyLock(){
+  const locked = isLocked(doc);
+  document.querySelectorAll("#view-editor [data-lockable] input, #view-editor [data-lockable] textarea, #view-editor [data-lockable] select, #view-editor [data-lockable] button")
+    .forEach(el=>{ if(el.id!=="docNo") el.disabled = locked; });
+  // Les lignes sont reconstruites à chaque rendu : on ne fait que verrouiller
+  if(locked) document.querySelectorAll("#lines input, #lines textarea, #lines button").forEach(el=> el.disabled = true);
+  $("docType").disabled = locked || doc.status!=="draft";
+  document.querySelector("#view-editor .editor__left").classList.toggle("is-locked", locked);
+}
+
+function mkBtn(label, cls, fn, title){
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn" + (cls ? " btn--"+cls : "");
+  b.textContent = label;
+  if(title) b.title = title;
+  b.addEventListener("click", fn);
+  return b;
+}
+
+function renderActions(){
+  const L = $("actionsLeft"), R = $("actionsRight");
+  L.innerHTML = ""; R.innerHTML = "";
+  const t = doc.type, s = doc.status;
+
+  if(s==="draft") L.append(mkBtn("Supprimer","ghost", ()=>{ if(findEntry(doc.id)){ deleteDocById(doc.id); route("editor"); } else { doc = emptyDoc(t); syncEditorToUI(); } }, "Supprimer ce brouillon"));
+  if(t==="invoice" && s==="sent") L.append(mkBtn("Annuler","danger", cancelCurrent, "Annuler cette facture"));
+  if(t==="quote" && s==="sent"){
+    L.append(mkBtn("Refusé","ghost", ()=>setQuoteStatus("refused")));
+  }
+  if(t==="quote" && (s==="refused" || s==="accepted")) L.append(mkBtn("Remettre en cours","ghost", reopenQuote));
+  if(s!=="draft") L.append(mkBtn("Dupliquer","ghost", duplicateCurrent, "Nouveau brouillon avec le même contenu"));
+
+  if(t==="quote" && s!=="refused" && s!=="cancelled") R.append(mkBtn(s==="accepted" ? "Créer la facture" : "Accepté → Facture","ghost", convertToInvoice, "Crée une facture à partir de ce devis"));
+  if(t==="invoice" && s==="sent") R.append(mkBtn("Marquer payée","ghost", ()=>openPayModal(doc.id)));
+  if(t==="invoice" && s==="paid") R.append(mkBtn("Annuler le paiement","ghost", ()=>{
+    if(!confirm("Repasser la facture en « à encaisser » ?")) return;
+    doc.status = "sent"; doc.paidAt = null; doc.payMethod = "";
+    persistDoc(); syncEditorToUI();
+  }));
+  R.append(mkBtn(s==="draft" ? "Émettre + PDF" : "PDF", "", downloadPdfFlow, s==="draft" ? "Attribue le numéro et télécharge le PDF" : "Télécharger le PDF"));
+  if(s!=="cancelled" && s!=="refused") R.append(mkBtn("Envoyer","accent", sendFlow, "Télécharge le PDF et ouvre Gmail pré-rempli"));
+}
+
+/* ---------- Lignes ---------- */
 function renderLines(){
   const wrap = $("lines");
   wrap.innerHTML = "";
-
-  if(editorState.lines.length===0){
-    const empty = document.createElement("div");
-    empty.className = "muted";
-    empty.textContent = 'Aucune ligne. Clique "+ Ajouter".';
-    wrap.appendChild(empty);
+  if(doc.lines.length===0){
+    wrap.innerHTML = `<div class="muted">Aucune ligne. Clique « + Ligne ».</div>`;
     return;
   }
-
-  editorState.lines.forEach((ln, idx)=>{
+  doc.lines.forEach((ln, idx)=>{
     const el = document.createElement("div");
     el.className = "lineItem";
-
-    const qtyVal = Number(ln.qty ?? 1);
-    const priceVal = Number(ln.price ?? 0);
-
     el.innerHTML = `
       <div class="lineGrid">
         <div class="field">
           <label>Description</label>
-          <input data-k="desc" value="${escapeHTML(ln.desc||"")}" />
+          <textarea data-k="desc" rows="1" placeholder="Ex : Création de logo + déclinaisons">${escapeHTML(ln.desc||"")}</textarea>
         </div>
-
         <div class="field">
           <label>Qté</label>
-          <input data-k="qty" type="number" step="1" min="0" value="${Number.isFinite(qtyVal)?qtyVal:1}" />
+          <input data-k="qty" type="number" step="1" min="0" value="${escapeHTML(String(ln.qty ?? 1))}" />
         </div>
-
         <div class="field">
-          <label>Prix (€)</label>
-          <div class="stepper">
-            <button class="btnMini" type="button" data-step="-5" title="-5">-5</button>
-            <input data-k="price" type="number" step="5" min="0" value="${Number.isFinite(priceVal)?priceVal:0}" />
-            <button class="btnMini" type="button" data-step="5" title="+5">+5</button>
-          </div>
-          <div class="help">Astuce : flèches = pas de 5€</div>
+          <label>Prix unit. (€)</label>
+          <input data-k="price" type="number" step="5" min="0" value="${escapeHTML(String(ln.price ?? 0))}" />
         </div>
-
         <div class="field">
           <label>Total</label>
-          <input data-total value="${fmtEUR(lineTotal(ln))}" disabled />
+          <div class="lineTotal" data-total>${fmtEUR(lineTotal(ln))}</div>
         </div>
       </div>
-
       <div class="lineActions">
         <div class="lineReorder">
-          <button class="btnMini" type="button" data-move-up="${idx}" title="Monter" ${idx===0?"disabled":""}>▲</button>
-          <button class="btnMini" type="button" data-move-down="${idx}" title="Descendre">▼</button>
+          <button class="btnMini" type="button" data-act="up" title="Monter" ${idx===0?"disabled":""}>▲</button>
+          <button class="btnMini" type="button" data-act="down" title="Descendre" ${idx===doc.lines.length-1?"disabled":""}>▼</button>
         </div>
-        <button class="btn btn--ghost" type="button" data-cancel="${idx}">Supprimer</button>
-      </div>
-    `;
+        <button class="btnMini" type="button" data-act="dup" title="Dupliquer la ligne">Dupliquer</button>
+        <button class="btnMini btnMini--danger" type="button" data-act="del" title="Supprimer la ligne">Supprimer</button>
+      </div>`;
 
-    const totalInput = el.querySelector("input[data-total]");
-
-    el.querySelectorAll("input[data-k]").forEach(inp=>{
+    const totalEl = el.querySelector("[data-total]");
+    el.querySelectorAll("[data-k]").forEach(inp=>{
       inp.addEventListener("input", ()=>{
-        const k = inp.dataset.k;
-        editorState.lines[idx][k] = inp.value;
-        totalInput.value = fmtEUR(lineTotal(editorState.lines[idx]));
-        schedulePreview();
-        scheduleDraftSave();
+        doc.lines[idx][inp.dataset.k] = inp.value;
+        totalEl.textContent = fmtEUR(lineTotal(doc.lines[idx]));
+        if(inp.tagName==="TEXTAREA") autosize(inp);
+        onEdit();
       });
     });
-
-    el.querySelectorAll("button[data-step]").forEach(btn=>{
-      btn.addEventListener("click", ()=>{
-        const delta = toNum(btn.dataset.step);
-        const cur = toNum(editorState.lines[idx].price);
-        const next = Math.max(0, round2(cur + delta));
-        editorState.lines[idx].price = next;
-        const priceInput = el.querySelector('input[data-k="price"]');
-        priceInput.value = String(next);
-        totalInput.value = fmtEUR(lineTotal(editorState.lines[idx]));
-        renderPreview();
-        scheduleDraftSave();
-        priceInput.focus();
-        priceInput.select();
-      });
-    });
-
-    el.querySelector("[data-cancel]").addEventListener("click", ()=>{
-      editorState.lines.splice(idx,1);
-      renderLines();
-      renderPreview();
-      scheduleDraftSave();
-    });
-
-    const moveUpBtn = el.querySelector("[data-move-up]");
-    const moveDnBtn = el.querySelector("[data-move-down]");
-    if(moveDnBtn && idx >= editorState.lines.length - 1) moveDnBtn.disabled = true;
-    if(moveUpBtn) moveUpBtn.addEventListener("click", ()=>{
-      if(idx===0) return;
-      [editorState.lines[idx-1], editorState.lines[idx]] = [editorState.lines[idx], editorState.lines[idx-1]];
-      renderLines(); renderPreview(); scheduleDraftSave();
-    });
-    if(moveDnBtn) moveDnBtn.addEventListener("click", ()=>{
-      if(idx >= editorState.lines.length-1) return;
-      [editorState.lines[idx], editorState.lines[idx+1]] = [editorState.lines[idx+1], editorState.lines[idx]];
-      renderLines(); renderPreview(); scheduleDraftSave();
-    });
-
+    el.querySelectorAll("[data-act]").forEach(b=> b.addEventListener("click", ()=>{
+      const a = b.dataset.act;
+      if(a==="up" && idx>0) [doc.lines[idx-1], doc.lines[idx]] = [doc.lines[idx], doc.lines[idx-1]];
+      if(a==="down" && idx<doc.lines.length-1) [doc.lines[idx], doc.lines[idx+1]] = [doc.lines[idx+1], doc.lines[idx]];
+      if(a==="dup") doc.lines.splice(idx+1, 0, structuredClone(doc.lines[idx]));
+      if(a==="del") doc.lines.splice(idx, 1);
+      renderLines(); applyLock(); autosizeAll(); onEdit();
+    }));
     wrap.appendChild(el);
   });
 }
 
-function lineTotal(ln){
-  const qty = toNum(ln.qty);
-  const price = toNum(ln.price);
-  return round2(qty * price);
+function autosize(t){ if(!t.offsetParent) return; t.style.height = "auto"; t.style.height = (t.scrollHeight+2) + "px"; }
+function autosizeAll(){ document.querySelectorAll("#view-editor textarea").forEach(autosize); }
+
+/* Prestations déjà facturées → ajout rapide */
+function getPresets(){
+  const map = new Map();
+  [...store.history].sort((a,b)=> String(a.updatedAt).localeCompare(String(b.updatedAt))).forEach(h=>{
+    (h.data.lines||[]).forEach(l=>{
+      const desc = (l.desc||"").trim();
+      if(desc && desc!=="Prestation") map.set(desc, { desc, price: toNum(l.price) });
+    });
+  });
+  return [...map.values()].reverse().slice(0, 60);
+}
+function renderPresetPick(){
+  const p = getPresets();
+  const sel = $("presetPick");
+  sel.hidden = p.length===0;
+  sel.innerHTML = `<option value="">+ Prestation déjà facturée…</option>` +
+    p.map(x=>`<option value="${escapeHTML(x.desc)}">${escapeHTML(x.desc.split("\n")[0].slice(0,60))} — ${fmtEUR(x.price)}</option>`).join("");
 }
 
-function calcTotals(doc){
-  const subtotal = round2((doc.lines||[]).reduce((s,ln)=>s+lineTotal(ln),0));
-  const discount = toNum(doc.discount);
-  const vatEnabled = (doc.vatEnabled === null || doc.vatEnabled === undefined) ? ((store.settings.vatMode||"exempt")==="standard") : !!doc.vatEnabled;
-  const taxRate = vatEnabled ? toNum(doc.taxRate) : 0;
-  const taxable = Math.max(0, subtotal - discount);
-  const tax = round2(taxable * (taxRate/100));
+/* ---------- Totaux ---------- */
+function lineTotal(ln){ return round2(toNum(ln.qty) * toNum(ln.price)); }
+
+function calcTotals(d){
+  const subtotal = round2((d.lines||[]).reduce((s,ln)=>s+lineTotal(ln),0));
+  const discount = Math.min(subtotal, Math.max(0, toNum(d.discount)));
+  const taxRate = vatOn(d) ? toNum(d.taxRate) : 0;
+  const taxable = round2(subtotal - discount);
+  const tax = round2(taxable * taxRate / 100);
   const total = round2(taxable + tax);
-  const deposit = toNum(doc.deposit);
+  const deposit = Math.max(0, toNum(d.deposit));
   const remaining = round2(Math.max(0, total - deposit));
-  return { subtotal, discount, taxable, tax, total, deposit, remaining, taxRate };
+  return { subtotal, discount, taxable, tax, total, deposit, remaining, taxRate, vat: vatOn(d) };
 }
 
-/* -------------------------
-   Preview render
-------------------------- */
-function renderPreview(){
-  const paper = $("docPaper");
-  const t = calcTotals(editorState);
-  $("totalsPill").textContent = `Total: ${fmtEUR(t.total)}`;
+/* =========================================================
+   Rendu du document (aperçu + PDF)
+========================================================= */
+function legalNameEI(n){
+  n = (n||"").trim();
+  if(!n) return "";
+  return /\bEI\b|entrepreneur individuel/i.test(n) ? n : `${n} EI`;
+}
 
-  const typeLabel = editorState.type==="quote" ? "DEVIS" : "FACTURE";
+function renderDocHTML(d){
+  const S = store.settings;
+  const t = calcTotals(d);
+  const isQ = d.type==="quote";
+  const pro = d.clientType==="pro";
+  const no = d.docNo || peekNumber(d);
 
-  const brandMeta = [store.settings.address, store.settings.email, store.settings.phone].filter(Boolean).join("\n");
-  const clientMeta = [editorState.cAddress].filter(Boolean).join("\n");
+  const brandMeta = [S.email, S.phone].filter(Boolean).join("  •  ");
+  const emitter = [
+    legalNameEI(S.legalName),
+    S.brand && S.brand!==S.legalName ? S.brand : "",
+    S.address,
+    S.siret ? `SIRET : ${S.siret}` : ""
+  ].filter(Boolean).join("\n");
+  const client = [
+    d.cName,
+    d.cAddress,
+    pro && d.clientVat ? `SIREN / TVA : ${d.clientVat}` : "",
+    d.cEmail
+  ].filter(Boolean).join("\n");
 
-  const rows = (editorState.lines||[]).map(ln=>{
-    return `
+  const dueTxt = d.dueDate ? formatFR(d.dueDate) : (d.docDue || "");
+  const metaLines = [
+    `Date : ${formatFR(d.docDate) || "—"}`,
+    dueTxt ? (isQ ? `Valable jusqu'au : ${dueTxt}` : `Échéance : ${d.dueDate && d.dueDate===d.docDate ? "à réception" : dueTxt}`) : "",
+    !isQ && d.quoteRef ? `Réf. devis : ${d.quoteRef}` : ""
+  ].filter(Boolean).map(x=>`<div class="docType__date">${escapeHTML(x)}</div>`).join("");
+
+  let stamp = "";
+  if(!d.docNo) stamp = `<div class="docStamp docStamp--draft">Brouillon — n° provisoire</div>`;
+  else if(d.status==="paid") stamp = `<div class="docStamp docStamp--paid">Acquittée le ${escapeHTML(formatFR(d.paidAt))}${d.payMethod?` · ${escapeHTML(d.payMethod)}`:""}</div>`;
+  else if(d.status==="cancelled") stamp = `<div class="docStamp docStamp--cancel">${isQ?"Annulé":"Annulée"}</div>`;
+
+  const rows = (d.lines||[]).filter(ln=> (ln.desc||"").trim() || toNum(ln.price)).map(ln=>`
       <div class="docTableRow">
         <div class="desc">${escapeHTML(ln.desc||"")}</div>
         <div class="right">${fmtNum(toNum(ln.qty))}</div>
         <div class="right">${fmtEUR(toNum(ln.price))}</div>
         <div class="right">${fmtEUR(lineTotal(ln))}</div>
-      </div>
-    `;
-  }).join("");
+      </div>`).join("");
 
-  const dueLine = editorState.docDue ? `<div class="docType__date">Échéance / validité : ${escapeHTML(editorState.docDue)}</div>` : "";
+  const tl = [];
+  if(t.discount>0 || t.vat) tl.push(`<div class="totalsLine"><span>${t.vat?"Total HT":"Sous-total"}${t.discount>0&&t.vat?" avant remise":""}</span><span>${fmtEUR(t.subtotal)}</span></div>`);
+  if(t.discount>0) tl.push(`<div class="totalsLine"><span>Remise</span><span>− ${fmtEUR(t.discount)}</span></div>`);
+  if(t.vat) tl.push(`<div class="totalsLine"><span>TVA ${fmtNum(t.taxRate)} %</span><span>${fmtEUR(t.tax)}</span></div>`);
+  const totalLabel = t.vat ? "Total TTC" : "Total";
+  if(t.deposit>0){
+    tl.push(`<div class="totalsLine"><strong>${totalLabel}</strong><strong>${fmtEUR(t.total)}</strong></div>`);
+    tl.push(`<div class="totalsLine"><span>Acompte versé</span><span>− ${fmtEUR(t.deposit)}</span></div>`);
+    tl.push(`<div class="totalsLine totalsLine--grand"><span>${isQ?"Reste à payer":"Net à payer"}</span><span>${fmtEUR(t.remaining)}</span></div>`);
+  } else {
+    tl.push(`<div class="totalsLine totalsLine--grand"><span>${isQ?totalLabel:(t.vat?"Net à payer TTC":"Net à payer")}</span><span>${fmtEUR(t.total)}</span></div>`);
+  }
+  const vatMention = !t.vat ? `<div class="docVatMention">${escapeHTML(S.vatMention || DEFAULT_VAT_MENTION)}</div>` : "";
 
-  paper.innerHTML = `
+  // Conditions
+  const cond = [];
+  if(isQ){
+    if(dueTxt) cond.push(`Devis valable jusqu'au ${dueTxt}.`);
+    if(S.payTerms) cond.push(`Moyens de paiement : ${S.payTerms}.`);
+  } else {
+    const dueSentence = d.dueDate
+      ? (d.dueDate===d.docDate ? "Paiement à réception de facture." : `Paiement à effectuer au plus tard le ${formatFR(d.dueDate)}.`)
+      : "";
+    if(dueSentence) cond.push(dueSentence);
+    if(S.payTerms) cond.push(`Moyens de paiement : ${S.payTerms}.`);
+    if(S.iban) cond.push(`Virement : ${S.iban}`);
+    cond.push(`En cas de retard de paiement, pénalités au taux de ${S.lateFee || DEFAULT_LATE_FEE}, exigibles dès le lendemain de l'échéance.`);
+    if(pro){
+      cond.push(`Indemnité forfaitaire pour frais de recouvrement : ${S.recoveryFee || "40 €"} (art. L441-10 du Code de commerce).`);
+      cond.push("Pas d'escompte pour paiement anticipé.");
+    }
+  }
+
+  const sign = isQ ? `
+      <div class="docSign">
+        <div class="docSign__box">
+          <div class="docSign__title">Bon pour accord</div>
+          <div class="docSign__text">Date, signature et mention manuscrite « Bon pour accord »</div>
+        </div>
+      </div>` : "";
+
+  const footer = [
+    [S.brand, legalNameEI(S.legalName)].filter(Boolean).join(" — "),
+    S.status,
+    [S.siret ? `SIRET ${S.siret}` : "", S.ape ? `APE ${S.ape}` : ""].filter(Boolean).join("  •  "),
+    S.footer
+  ].filter(Boolean).join("\n");
+
+  return `
     <div class="doc">
       <div class="docHeader">
         <div class="docBrand">
           <img src="./crayonjd.svg" alt="" onerror="this.style.display='none'">
           <div>
-            <div class="docBrand__name">${escapeHTML(store.settings.brand || "—")}</div>
-            <div class="docBrand__meta">${escapeHTML(brandMeta || "")}</div>
+            <div class="docBrand__name">${escapeHTML(S.brand || S.legalName || "—")}</div>
+            <div class="docBrand__meta">${escapeHTML(brandMeta)}</div>
           </div>
         </div>
         <div class="docType">
-          <div class="docType__title">${typeLabel}</div>
-          <div class="docType__no"><b>N°</b> ${escapeHTML(editorState.docNo || "—")}</div>
-          <div class="docType__date">Date : ${escapeHTML(formatFR(editorState.docDate) || "—")}</div>
-          ${dueLine}
+          <div class="docType__title">${isQ ? "Devis" : "Facture"}</div>
+          <div class="docType__no">N° ${escapeHTML(no)}</div>
+          ${metaLines}
+          ${stamp}
         </div>
       </div>
 
       <div class="docBlock">
         <div class="docBox">
           <div class="docBox__title">Émetteur</div>
-          <div class="docBox__text">${escapeHTML([store.settings.legalName, store.settings.brand].filter(Boolean).join(" — "))}\n${escapeHTML(store.settings.address||"")}</div>
+          <div class="docBox__text">${escapeHTML(emitter)}</div>
         </div>
         <div class="docBox">
-          <div class="docBox__title">Client</div>
-          <div class="docBox__text">${escapeHTML(editorState.cName || "")}\n${escapeHTML(clientMeta || "")}\n${escapeHTML(editorState.cEmail || "")}</div>
+          <div class="docBox__title">${isQ ? "Client" : "Facturé à"}</div>
+          <div class="docBox__text">${escapeHTML(client || "—")}</div>
         </div>
       </div>
 
       <div class="docTable">
         <div class="docTableHead">
-          <div>Description</div><div class="right">Qté</div><div class="right">Prix</div><div class="right">Total</div>
+          <div>Désignation</div><div class="right">Qté</div><div class="right">Prix unit.</div><div class="right">Montant</div>
         </div>
         ${rows || `<div class="docTableRow"><div class="desc">—</div><div class="right">—</div><div class="right">—</div><div class="right">—</div></div>`}
       </div>
 
       <div class="docTotals">
-        <div class="totalsBox">
-          <div class="totalsLine"><span>Sous-total</span><span>${fmtEUR(t.subtotal)}</span></div>
-          <div class="totalsLine"><span>Remise</span><span>- ${fmtEUR(t.discount)}</span></div>
-          <div class="totalsLine"><span>TVA (${fmtNum(t.taxRate)}%)</span><span>${fmtEUR(t.tax)}</span></div>
-          <div class="totalsLine"><strong>Total</strong><strong>${fmtEUR(t.total)}</strong></div>
-          ${t.deposit>0 ? `<div class="totalsLine"><span>Acompte</span><span>- ${fmtEUR(t.deposit)}</span></div>
-          <div class="totalsLine"><strong>Reste</strong><strong>${fmtEUR(t.remaining)}</strong></div>` : ``}
+        <div>
+          <div class="totalsBox">${tl.join("")}</div>
+          ${vatMention}
         </div>
       </div>
 
-      ${editorState.notes ? `<div class="docNotes"><b>Notes :</b> ${escapeHTML(editorState.notes)}</div>` : ``}
+      ${d.notes ? `<div class="docNotes">${escapeHTML(d.notes)}</div>` : ``}
 
-      <div class="docFooter">
-        ${[
-          store.settings.status ? store.settings.status : "",
-          store.settings.siret ? `SIRET : ${store.settings.siret}` : "",
-          store.settings.ape ? `APE : ${store.settings.ape}` : "",
-          store.settings.payTerms ? `Conditions de paiement : ${store.settings.payTerms}` : "",
-          store.settings.lateFee ? `Pénalités de retard : ${store.settings.lateFee}` : "",
-          store.settings.recoveryFee ? `Indemnité forfaitaire de recouvrement (B2B) : ${store.settings.recoveryFee}` : "",
-          ((store.settings.vatMode||"exempt")==="exempt") ? (store.settings.vatMention || "TVA non applicable, art. 293 B du CGI") : "",
-          store.settings.footer || ""
-        ].filter(Boolean).join("\n")}
-      </div></div>
-    </div>
-  `;
+      ${cond.length ? `<div class="docConditions"><div class="docConditions__title">Conditions</div>${cond.map(c=>`<div>${escapeHTML(c)}</div>`).join("")}</div>` : ""}
+
+      ${sign}
+
+      <div class="docFooter">${escapeHTML(footer)}</div>
+    </div>`;
 }
 
-/* -------------------------
-   History
-------------------------- */
-function saveCurrentToHistory(){
-  // Ensure docNo exists
-  if(!editorState.docNo){
-    editorState.docNo = nextNumber(editorState.type);
-    $("docNo").value = editorState.docNo;
-  }
-  if(!editorState.cName){
-    toast("Client manquant (nom)"); 
-    route(editorState.type);
+function renderPreview(){
+  clearTimeout(previewTimer);
+  if(!doc) return;
+  $("docPaper").innerHTML = renderDocHTML(doc);
+  const t = calcTotals(doc);
+  $("totalsPill").textContent = `Total : ${fmtEUR(t.total)}`;
+}
+
+/* =========================================================
+   PDF + Email
+========================================================= */
+function pdfFilename(d){
+  const base = `${d.type==="quote"?"Devis":"Facture"} ${d.docNo||"brouillon"}${d.cName?` - ${d.cName}`:""}`;
+  return base.replace(/[\\/:*?"<>|]+/g, "-").trim() + ".pdf";
+}
+
+async function makePdf(d){
+  const holder = document.createElement("div");
+  holder.className = "docPaper docPaper--export";
+  holder.innerHTML = renderDocHTML(d);
+  try{
+    if(typeof html2pdf==="undefined") throw new Error("html2pdf indisponible");
+    if(document.fonts && document.fonts.ready) await document.fonts.ready;
+    await html2pdf().set({
+      margin: 0,
+      filename: pdfFilename(d),
+      image: { type:"jpeg", quality:0.96 },
+      html2canvas: { scale:2, useCORS:true, backgroundColor:"#ffffff", logging:false },
+      jsPDF: { unit:"mm", format:"a4", orientation:"portrait" },
+      pagebreak: { mode:["css","legacy"], avoid:[".docTableRow",".docTotals",".docSign",".docConditions",".docBlock"] }
+    }).from(holder).save();
+    return true;
+  }catch(e){
+    console.error("PDF error", e);
+    printFallback(d);
     return false;
   }
-  const totals = calcTotals(editorState);
+}
 
-  const entry = {
-    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2),
-    type: editorState.type,
-    no: editorState.docNo,
-    date: editorState.docDate,
-    client: editorState.cName,
-    email: editorState.cEmail || "",
-    total: totals.total,
-    createdAt: new Date().toISOString(),
-    data: structuredClone(editorState)
+function printFallback(d){
+  const w = window.open("", "_blank");
+  if(!w){ toast("PDF impossible et popup bloquée : autorise les popups", "error"); return; }
+  const css = new URL("./document.css", location.href).href;
+  const base = new URL("./", location.href).href;
+  w.document.open();
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><base href="${base}"><title>${escapeHTML(pdfFilename(d))}</title>
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="${css}">
+    <style>html,body{margin:0;background:#fff}@page{size:A4;margin:0}.docPaper{width:210mm}</style>
+    </head><body><div class="docPaper docPaper--export">${renderDocHTML(d)}</div>
+    <script>window.onload=function(){(document.fonts?document.fonts.ready:Promise.resolve()).then(function(){setTimeout(function(){window.print()},200)})}<\/script>
+    </body></html>`);
+  w.document.close();
+  toast("Choisis « Enregistrer en PDF » dans la fenêtre d'impression");
+}
+
+async function downloadPdfFlow(){
+  if(!ensureIssued()) return;
+  toast("Génération du PDF…");
+  const ok = await makePdf(doc);
+  if(ok) toast("PDF téléchargé ✅", "ok");
+}
+
+async function downloadPdfFor(id){
+  const h = findEntry(id);
+  if(!h) return;
+  toast("Génération du PDF…");
+  const ok = await makePdf(h.data);
+  if(ok) toast("PDF téléchargé ✅", "ok");
+}
+
+function buildEmail(d){
+  const t = calcTotals(d);
+  const isQ = d.type==="quote";
+  const vars = {
+    type: isQ ? "devis" : "facture",
+    no: d.docNo || "",
+    date: formatFR(d.docDate) || "",
+    client: d.cName || "",
+    total: fmtEUR(t.deposit>0 ? t.remaining : t.total),
+    echeance: d.dueDate ? (isQ ? `Ce devis est valable jusqu'au ${formatFR(d.dueDate)}.` : (d.dueDate===d.docDate ? "Paiement à réception." : `Merci de procéder au règlement avant le ${formatFR(d.dueDate)}.`)) : "",
+    brand: store.settings.brand || ""
   };
+  const fill = (str)=> String(str||"").replace(/\{(type|no|date|client|total|echeance|brand)\}/g, (_,k)=> vars[k] ?? "");
+  // {type} en début de phrase/objet → majuscule
+  const subject = fill(store.template.subject).replace(/^./, c=>c.toUpperCase());
+  const body = fill(store.template.body).replace(/\n{3,}/g, "\n\n");
+  return { to: d.cEmail || "", subject, body };
+}
 
-  // Upsert by (type,no)
-  const idx = store.history.findIndex(h=>h.type===entry.type && h.no===entry.no);
-  if(idx>=0) store.history[idx] = entry;
-  else store.history.unshift(entry);
+function gmailUrl(to, subject, body){
+  return "https://mail.google.com/mail/?view=cm&fs=1"
+    + `&to=${encodeURIComponent(to||"")}`
+    + `&su=${encodeURIComponent(subject||"")}`
+    + `&body=${encodeURIComponent(body||"")}`;
+}
 
-  saveStore();
-  try{ localStorage.removeItem(DRAFT_KEY); }catch(e){}
-  setAutoSaveStatus("saved");
-  historyPage = 0;
-  renderAll();
-  toast("Enregistré ✅");
-  return true;
+async function sendFlow(){
+  if(!doc.cEmail && !confirm("Pas d'email client renseigné. Continuer quand même ?")) return;
+  if(!ensureIssued()) return;
+  const email = buildEmail(doc);
+  // Ouverture immédiate (avant toute attente) pour éviter le blocage de popup
+  const w = window.open(gmailUrl(email.to, email.subject, email.body), "_blank");
+  if(!w) toast("Popup bloquée : autorise les popups pour ouvrir Gmail", "error");
+  doc.sentAt = doc.sentAt || new Date().toISOString();
+  persistDoc();
+  const ok = await makePdf(doc);
+  if(ok) toast("PDF téléchargé ✅ Glisse-le dans le mail Gmail", "ok");
+}
+
+/* =========================================================
+   Paiement
+========================================================= */
+function initPayModal(){
+  $("payModalClose").addEventListener("click", closePayModal);
+  $("payModal").addEventListener("click", e=>{ if(e.target===$("payModal")) closePayModal(); });
+  $("btnConfirmPay").addEventListener("click", ()=>{
+    const h = findEntry(payTargetId);
+    const d = (doc && doc.id===payTargetId) ? doc : (h ? structuredClone(h.data) : null);
+    if(!d) return closePayModal();
+    const date = $("payDate").value || todayISO();
+    d.status = "paid";
+    d.paidAt = date;
+    d.payMethod = $("payMethod").value;
+    saveDocObj(d);
+    closePayModal();
+    if(currentRoute==="editor") syncEditorToUI();
+    else if(currentRoute==="history") renderHistory();
+    else renderDashboard();
+    toast(`Payée le ${formatFR(date)} ✅`, "ok");
+  });
+}
+function openPayModal(id){
+  const h = findEntry(id);
+  const d = (doc && doc.id===id) ? doc : h?.data;
+  if(!d) return;
+  payTargetId = id;
+  $("payModalTitle").textContent = `Paiement — ${d.docNo}`;
+  $("payDate").value = todayISO();
+  const last = store.history.map(x=>x.data).filter(x=>x.status==="paid" && x.payMethod).sort((a,b)=>String(a.paidAt).localeCompare(String(b.paidAt))).pop();
+  $("payMethod").value = last?.payMethod || "Virement";
+  $("payModal").hidden = false;
+}
+function closePayModal(){ $("payModal").hidden = true; payTargetId = null; }
+
+/* =========================================================
+   Historique
+========================================================= */
+function initHistory(){
+  $("historyFilter").addEventListener("change", ()=>{ historyPage=0; renderHistory(); });
+  $("historyStatus").addEventListener("change", ()=>{ historyPage=0; renderHistory(); });
+  $("historySearch").addEventListener("input",  ()=>{ historyPage=0; renderHistory(); });
+  $("btnLedger").addEventListener("click", exportLedgerCSV);
+  $("btnLedger2").addEventListener("click", exportLedgerCSV);
+}
+
+function sortedHistory(){
+  return [...store.history].sort((a,b)=>{
+    const da = a.data.docDate||"", db = b.data.docDate||"";
+    if(da!==db) return db.localeCompare(da);
+    return String(b.createdAt||"").localeCompare(String(a.createdAt||""));
+  });
+}
+
+function matchStatus(d, f){
+  switch(f){
+    case "draft": return d.status==="draft";
+    case "unpaid": return d.type==="invoice" && d.status==="sent";
+    case "late": return isOverdue(d);
+    case "paid": return d.status==="paid";
+    case "pending": return d.type==="quote" && d.status==="sent";
+    case "cancelled": return d.status==="cancelled" || d.status==="refused";
+    default: return true;
+  }
 }
 
 function renderHistory(){
-  const filter = $("historyFilter").value;
+  const type = $("historyFilter").value;
+  const st = $("historyStatus").value;
   const q = ($("historySearch").value || "").trim().toLowerCase();
 
-  const filtered = store.history.filter(h=>{
-    if(filter!=="all" && h.type!==filter) return false;
+  const filtered = sortedHistory().filter(h=>{
+    const d = h.data;
+    if(type!=="all" && d.type!==type) return false;
+    if(!matchStatus(d, st)) return false;
     if(!q) return true;
-    return (
-      (h.no||"").toLowerCase().includes(q) ||
-      (h.client||"").toLowerCase().includes(q) ||
-      (h.email||"").toLowerCase().includes(q)
-    );
+    return [d.docNo, d.cName, d.cEmail, ...(d.lines||[]).map(l=>l.desc)].some(x=>(x||"").toLowerCase().includes(q));
   });
 
+  const sum = round2(filtered.reduce((s,h)=>s+toNum(h.total),0));
+  $("historyCount").textContent = filtered.length ? `${filtered.length} document${filtered.length>1?"s":""} • ${fmtEUR(sum)}` : "Clique un document pour l'ouvrir.";
   $("historyEmpty").style.display = filtered.length ? "none" : "block";
 
   const table = $("historyTable");
@@ -772,64 +1255,38 @@ function renderHistory(){
   if(!filtered.length){ renderHistoryPager(0,0); return; }
 
   const totalPages = Math.ceil(filtered.length / HISTORY_PAGE_SIZE);
-  historyPage = Math.min(historyPage, totalPages - 1);
-  const start = historyPage * HISTORY_PAGE_SIZE;
-  const rows  = filtered.slice(start, start + HISTORY_PAGE_SIZE);
+  historyPage = Math.min(historyPage, totalPages-1);
+  const rows = filtered.slice(historyPage*HISTORY_PAGE_SIZE, (historyPage+1)*HISTORY_PAGE_SIZE);
 
   const head = document.createElement("div");
   head.className = "thead";
-  head.innerHTML = `
-    <div>Date</div><div>Type</div><div>Client</div>
-    <div class="cell--right">Total</div><div>Numéro</div><div>Actions</div>
-  `;
+  head.innerHTML = `<div>Date</div><div>Type / statut</div><div>Client</div><div class="cell--right">Total</div><div>Numéro</div><div class="cell--right">Actions</div>`;
   table.appendChild(head);
 
   rows.forEach(h=>{
+    const d = h.data;
     const r = document.createElement("div");
-    r.className = "trow";
+    r.className = "trow" + (isOverdue(d) ? " trow--late" : "");
     r.innerHTML = `
-      <div>${escapeHTML(formatFR(h.date) || "")}</div>
-      <div>${h.type==="quote" ? `<span class="badge badge--q">Devis</span>` : `<span class="badge badge--i">Facture</span>`}</div>
-      <div>${escapeHTML(h.client || "")}</div>
+      <div>${escapeHTML(formatFR(d.docDate) || "")}</div>
+      <div class="badges">${typeBadge(d.type)} ${statusBadge(d)}</div>
+      <div>${escapeHTML(d.cName || "—")}</div>
       <div class="cell--right">${fmtEUR(toNum(h.total))}</div>
-      <div>${escapeHTML(h.no || "")}</div>
-      <div class="rowActions"></div>
-    `;
-    r.addEventListener("click", ()=>{
-      editorState = structuredClone(h.data);
-      $("docType").value = editorState.type;
-      syncEditorToUI(); setLockedUI(editorState.status==="final");
-      route(editorState.type, {force:true});
-      toast("Document rechargé");
-    });
+      <div class="mono">${escapeHTML(d.docNo || "—")}</div>
+      <div class="rowActions"></div>`;
+    r.addEventListener("click", ()=> openDoc(h.id));
 
-    const pdfBtn = document.createElement("button");
-    pdfBtn.className = "btnMini";
-    pdfBtn.title = "Télécharger PDF";
-    pdfBtn.textContent = "PDF";
-    pdfBtn.addEventListener("click", async e=>{
-      e.stopPropagation();
-      const ok = await generatePDFFromState(structuredClone(h.data));
-      if(ok) toast("PDF téléchargé ✅","ok");
-    });
-
-    const dupBtn = document.createElement("button");
-    dupBtn.className = "btnMini";
-    dupBtn.title = "Dupliquer comme brouillon";
-    dupBtn.textContent = "Dup.";
-    dupBtn.addEventListener("click", e=>{
-      e.stopPropagation();
-      const copy = structuredClone(h.data);
-      copy.status = "draft";
-      copy.docNo = "";
-      copy.finalizedAt = null;
-      editorState = copy;
-      syncEditorToUI(); setLockedUI(false);
-      route(copy.type, {force:true});
-      toast("Document dupliqué");
-    });
-
-    r.querySelector(".rowActions").append(pdfBtn, dupBtn);
+    const acts = r.querySelector(".rowActions");
+    const add = (label, title, fn, cls="")=>{
+      const b = document.createElement("button");
+      b.className = "btnMini" + (cls?" "+cls:""); b.textContent = label; b.title = title;
+      b.addEventListener("click", e=>{ e.stopPropagation(); fn(); });
+      acts.appendChild(b);
+    };
+    if(d.type==="invoice" && d.status==="sent") add("Payée ✓", "Marquer comme payée", ()=> openPayModal(h.id), "btnMini--ok");
+    if(d.status!=="draft") add("PDF", "Télécharger le PDF", ()=> downloadPdfFor(h.id));
+    add("Dup.", "Dupliquer en brouillon", ()=>{ flushSave(); doc = duplicateDoc(d); persistDoc(); route("editor"); toast("Copie créée (brouillon)"); });
+    if(!(d.type==="invoice" && d.status!=="draft")) add("✕", "Supprimer", ()=>{ deleteDocById(h.id); renderHistory(); }, "btnMini--danger");
     table.appendChild(r);
   });
 
@@ -844,559 +1301,372 @@ function renderHistoryPager(totalPages, total){
     $("historyTable").insertAdjacentElement("afterend", pager);
   }
   pager.innerHTML = "";
-  if(totalPages <= 1){ pager.hidden = true; return; }
+  if(totalPages<=1){ pager.hidden = true; return; }
   pager.hidden = false;
-
   const info = document.createElement("span");
   info.className = "pager__info";
-  const from = historyPage * HISTORY_PAGE_SIZE + 1;
-  const to   = Math.min((historyPage + 1) * HISTORY_PAGE_SIZE, total);
-  info.textContent = `${from}–${to} sur ${total}`;
-
+  info.textContent = `${historyPage*HISTORY_PAGE_SIZE+1}–${Math.min((historyPage+1)*HISTORY_PAGE_SIZE,total)} sur ${total}`;
   const prev = document.createElement("button");
-  prev.className = "btnMini";
-  prev.textContent = "← Préc.";
-  prev.disabled = historyPage === 0;
+  prev.className = "btnMini"; prev.textContent = "← Préc."; prev.disabled = historyPage===0;
   prev.addEventListener("click", ()=>{ historyPage--; renderHistory(); });
-
   const next = document.createElement("button");
-  next.className = "btnMini";
-  next.textContent = "Suiv. →";
-  next.disabled = historyPage >= totalPages - 1;
+  next.className = "btnMini"; next.textContent = "Suiv. →"; next.disabled = historyPage>=totalPages-1;
   next.addEventListener("click", ()=>{ historyPage++; renderHistory(); });
-
   pager.append(prev, info, next);
 }
 
-/* -------------------------
-   Dashboard
-------------------------- */
+/* Livre des recettes (obligatoire en micro-entreprise) */
+function exportLedgerCSV(){
+  const paid = store.history.map(h=>h.data).filter(d=>d.type==="invoice" && d.status==="paid")
+    .sort((a,b)=> String(a.paidAt).localeCompare(String(b.paidAt)));
+  if(!paid.length){ toast("Aucune facture payée pour l'instant"); return; }
+  const esc = v=> `"${String(v??"").replace(/"/g,'""')}"`;
+  const num = n=> toNum(n).toFixed(2).replace(".", ",");
+  const lines = [["Date d'encaissement","N° facture","Date facture","Client","Nature de la prestation","Montant encaissé (€)","Mode de règlement"].map(esc).join(";")];
+  paid.forEach(d=>{
+    const t = calcTotals(d);
+    const nature = (d.lines||[]).map(l=>(l.desc||"").split("\n")[0]).filter(Boolean).join(" / ");
+    lines.push([formatFR(d.paidAt), d.docNo, formatFR(d.docDate), d.cName, nature, num(t.total), d.payMethod||""].map((v,i)=> i===5 ? v : esc(v)).join(";"));
+  });
+  downloadBlob(new Blob(["﻿"+lines.join("\r\n")], {type:"text/csv;charset=utf-8"}), `livre_des_recettes_${todayISO()}.csv`);
+  toast("Livre des recettes exporté ✅", "ok");
+}
+
+/* =========================================================
+   Tableau de bord
+========================================================= */
 function renderDashboard(){
-  const docs = store.history.length;
-  const quotes = store.history.filter(h=>h.type==="quote").length;
-  const invoices = store.history.filter(h=>h.type==="invoice").length;
-  const invoicedTotal = round2(store.history.filter(h=>h.type==="invoice").reduce((s,h)=>s+toNum(h.total),0));
+  const docs = store.history.map(h=>h.data);
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth();
+  const q = Math.floor(m/3);
+  const prevM = m===0 ? { y:y-1, m:11 } : { y, m:m-1 };
+  const prevQ = q===0 ? { y:y-1, q:3 } : { y, q:q-1 };
 
-  $("kpiDocs").textContent = String(docs);
-  $("kpiQuotes").textContent = String(quotes);
-  $("kpiInvoices").textContent = String(invoices);
-  $("kpiInvoiced").textContent = fmtEUR(invoicedTotal);
+  const paid = docs.filter(d=>d.type==="invoice" && d.status==="paid" && d.paidAt);
+  const sumPaid = (fn)=> round2(paid.filter(d=>{
+    const [py,pm] = d.paidAt.split("-").map(Number);
+    return fn(py, pm-1);
+  }).reduce((s,d)=>s+calcTotals(d).total,0));
 
-  $("kpiDocsSub").textContent = "Enregistrés dans l'historique";
-  $("kpiQuotesSub").textContent = "Devis créés";
-  $("kpiInvoicesSub").textContent = "Factures créées";
+  $("kpiMonth").textContent = fmtEUR(sumPaid((py,pm)=>py===y && pm===m));
+  $("kpiMonthName").textContent = now.toLocaleDateString("fr-FR", {month:"long", year:"numeric"});
+  $("kpiPrevMonth").textContent = fmtEUR(sumPaid((py,pm)=>py===prevM.y && pm===prevM.m));
+  $("kpiQuarter").textContent = fmtEUR(sumPaid((py,pm)=>py===y && Math.floor(pm/3)===q));
+  $("kpiPrevQuarter").textContent = fmtEUR(sumPaid((py,pm)=>py===prevQ.y && Math.floor(pm/3)===prevQ.q));
+  $("kpiYear").textContent = fmtEUR(sumPaid((py)=>py===y));
 
-  // recents
+  const unpaid = docs.filter(d=>d.type==="invoice" && d.status==="sent");
+  const late = unpaid.filter(isOverdue);
+  const pendingQ = docs.filter(d=>d.type==="quote" && d.status==="sent");
+  const sumRem = arr=> round2(arr.reduce((s,d)=>s+calcTotals(d).remaining,0));
+  $("kpiDue").textContent = fmtEUR(sumRem(unpaid));
+  $("kpiDueSub").textContent = unpaid.length ? `${unpaid.length} facture${unpaid.length>1?"s":""} émise${unpaid.length>1?"s":""}` : "Rien en attente";
+  $("kpiLate").textContent = fmtEUR(sumRem(late));
+  $("kpiLateSub").textContent = late.length ? `${late.length} facture${late.length>1?"s":""} à relancer` : "Aucun retard 👌";
+  $("kpiLate").closest(".miniStat").classList.toggle("miniStat--alert", late.length>0);
+  $("kpiQuotes").textContent = fmtEUR(round2(pendingQ.reduce((s,d)=>s+calcTotals(d).total,0)));
+  $("kpiQuotesSub").textContent = pendingQ.length ? `${pendingQ.length} devis envoyé${pendingQ.length>1?"s":""}` : "Aucun devis en attente";
+
+  // Alertes
+  const alerts = [];
+  const S = store.settings;
+  const missing = [!S.legalName&&"nom légal", !S.siret&&"SIRET", !S.address&&"adresse"].filter(Boolean);
+  if(missing.length) alerts.push({ cls:"warn", html:`Il manque des mentions obligatoires dans tes Paramètres : <b>${missing.join(", ")}</b>.`, btn:"Compléter", fn:()=>route("settings") });
+  late.forEach(d=>{
+    alerts.push({ cls:"late", html:`Facture <b>${escapeHTML(d.docNo)}</b> — ${escapeHTML(d.cName)} — ${fmtEUR(calcTotals(d).remaining)} : échéance dépassée depuis le ${formatFR(d.dueDate)}.`, btn:"Ouvrir", fn:()=>openDoc(d.id) });
+  });
+  if(store.history.length){
+    const days = store.lastExportAt ? Math.floor((Date.now() - new Date(store.lastExportAt))/86400000) : null;
+    if(days===null || days>=BACKUP_REMINDER_DAYS){
+      alerts.push({ cls:"info", html:`Tes données ne sont enregistrées que dans ce navigateur. Dernière sauvegarde : <b>${days===null?"jamais":`il y a ${days} jours`}</b>.`, btn:"Sauvegarder maintenant", fn:exportJSON });
+    }
+  }
+  const box = $("dashAlerts");
+  box.innerHTML = "";
+  alerts.forEach(a=>{
+    const el = document.createElement("div");
+    el.className = `alert alert--${a.cls}`;
+    el.innerHTML = `<div>${a.html}</div>`;
+    const b = mkBtn(a.btn, "ghost", a.fn);
+    el.appendChild(b);
+    box.appendChild(el);
+  });
+
+  // Récents
   const list = $("recentList");
-  const empty = $("recentEmpty");
   list.innerHTML = "";
-  const recents = store.history.slice(0,5);
-  empty.style.display = recents.length ? "none" : "block";
-
+  const recents = [...store.history].sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0,6);
+  $("recentEmpty").style.display = recents.length ? "none" : "block";
   recents.forEach(h=>{
+    const d = h.data;
     const el = document.createElement("div");
     el.className = "item";
     el.innerHTML = `
       <div class="item__left">
-        <div class="item__title">${h.type==="quote" ? "Devis" : "Facture"} • ${escapeHTML(h.no||"")}</div>
-        <div class="item__meta">${escapeHTML(h.client||"")} • ${escapeHTML(formatFR(h.date)||"")}</div>
+        <div class="item__title">${TYPE_LABEL[d.type]} • ${escapeHTML(d.docNo || "brouillon")} ${statusBadge(d)}</div>
+        <div class="item__meta">${escapeHTML(d.cName||"—")} • ${escapeHTML(formatFR(d.docDate)||"")}</div>
       </div>
-      <div class="pill">${fmtEUR(toNum(h.total))}</div>
-    `;
-    el.addEventListener("click", ()=>{
-      editorState = structuredClone(h.data);
-      syncEditorToUI(); setLockedUI(editorState.status==="final");
-      route(h.type);
-    });
+      <div class="pill">${fmtEUR(toNum(h.total))}</div>`;
+    el.addEventListener("click", ()=> openDoc(h.id));
     list.appendChild(el);
   });
 }
 
-function renderAll(){
-  renderDashboard();
-  renderHistory();
+/* =========================================================
+   Clients
+========================================================= */
+function getClient(id){ return (store.clients||[]).find(c=>c.id===id) || null; }
+
+function initClients(){
+  $("clientSearch").addEventListener("input", renderClients);
+  $("btnAddClient").addEventListener("click", ()=> openClientModal(null, false));
+  $("clientModalClose").addEventListener("click", closeClientModal);
+  $("clientModal").addEventListener("click", e=>{ if(e.target===$("clientModal")) closeClientModal(); });
+
+  $("btnSaveClient").addEventListener("click", ()=>{
+    const c = {
+      id: clientEditingId || uid(),
+      name: $("clName").value.trim(),
+      email: $("clEmail").value.trim(),
+      address: $("clAddress").value.trim(),
+      type: $("clType").value,
+      vat: $("clVat").value.trim(),
+      updatedAt: new Date().toISOString()
+    };
+    if(!c.name){ toast("Nom du client obligatoire", "error"); return; }
+    const i = store.clients.findIndex(x=>x.id===c.id);
+    if(i>=0) store.clients[i] = c; else store.clients.unshift(c);
+    saveStore();
+    const fromEditor = clientModalFromEditor;
+    closeClientModal();
+    renderClients();
+    if(fromEditor && !isLocked(doc)) applyClientToDoc(c);
+    toast("Client enregistré", "ok");
+  });
+
+  $("btnDeleteClient").addEventListener("click", ()=>{
+    if(!clientEditingId) return;
+    const c = getClient(clientEditingId);
+    if(!confirm(`Supprimer ${c?.name || "ce client"} du carnet ?\n(Ses documents restent dans l'historique.)`)) return;
+    store.clients = store.clients.filter(x=>x.id!==clientEditingId);
+    saveStore();
+    closeClientModal();
+    renderClients();
+    toast("Client supprimé");
+  });
 }
 
-/* -------------------------
-   PDF + Email
-------------------------- */
+function openClientModal(client, fromEditor){
+  clientEditingId = client ? client.id : null;
+  clientModalFromEditor = !!fromEditor;
+  $("clientModalTitle").textContent = client ? "Modifier le client" : "Nouveau client";
+  $("clName").value = client?.name || "";
+  $("clEmail").value = client?.email || "";
+  $("clAddress").value = client?.address || "";
+  $("clType").value = client?.type || "particulier";
+  $("clVat").value = client?.vat || "";
+  $("btnDeleteClient").hidden = !client;
+  $("clientModal").hidden = false;
+  setTimeout(()=> $("clName").focus(), 30);
+}
+function closeClientModal(){ $("clientModal").hidden = true; clientEditingId = null; clientModalFromEditor = false; }
 
-function printFallback(){
-  // Fallback universel : ouvre un onglet avec l'aperçu et lance l'impression.
-  // Dans la boîte d'impression, choisis "Enregistrer en PDF".
-  const html = $("docPaper").innerHTML;
-  const w = window.open("", "_blank");
-  if(!w){ toast("Popup bloquée : autorise les popups"); return; }
-  w.document.open();
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Impression</title>
-    <link rel="stylesheet" href="./document.css">
-    <style>body{margin:0;background:#fff} .docPaper{box-shadow:none;border-radius:0;width:auto}</style>
-  </head><body>${html}</body></html>`);
-  w.document.close();
-  w.focus();
-  setTimeout(()=> w.print(), 350);
+function clientBilled(c){
+  const name = (c.name||"").trim().toLowerCase();
+  return round2(store.history.map(h=>h.data)
+    .filter(d=>d.type==="invoice" && (d.status==="sent" || d.status==="paid") && (d.clientId===c.id || (d.cName||"").trim().toLowerCase()===name))
+    .reduce((s,d)=>s+calcTotals(d).total,0));
 }
 
-async function generatePDFFromState(state){
-  const filename = `${state.type==="quote"?"DEVIS":"FACTURE"}_${(state.docNo||"SANS_NUM").replaceAll(" ","_")}`;
-
-  // Render into live preview to get the latest HTML
-  const saved = editorState;
-  editorState = state;
-  renderPreview();
-  const html = $("docPaper").innerHTML;
-  editorState = saved;
-  renderPreview();
-
-  // Open a dedicated print window — avoids all html2canvas / CORS / font issues.
-  // The browser prints natively, fonts are loaded properly, result is a real PDF.
-  const w = window.open("", "_blank");
-  if(!w){
-    toast("Popup bloquée — autorise les popups pour ce site", "error");
-    return false;
-  }
-
-  w.document.open();
-  w.document.write(`<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${filename}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <style>
-    *, *::before, *::after { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: #fff; }
-    .docPaper { box-shadow: none !important; border-radius: 0 !important; margin: 0 !important; width: 210mm; }
-    @page  { size: A4 portrait; margin: 0; }
-    @media print { html, body { width: 210mm; } body { background: #fff !important; } }
-
-    /* ── document.css inlined ── */
-    .doc { font-family: 'Montserrat', ui-sans-serif, system-ui, sans-serif; padding: 30px 34px; line-height: 1.3; background: #fff; color: #111; }
-    .docHeader { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; border-bottom: 2px solid #f5a623; padding-bottom: 16px; }
-    .docBrand { display: flex; align-items: center; gap: 12px; }
-    .docBrand img { width: 52px; height: 52px; object-fit: contain; }
-    .docBrand__name { font-weight: 900; font-size: 15px; letter-spacing: .2px; }
-    .docBrand__meta { font-size: 10.5px; color: #555; margin-top: 4px; white-space: pre-line; line-height: 1.45; }
-    .docType { text-align: right; }
-    .docType__title { font-weight: 900; font-size: 20px; letter-spacing: 1px; text-transform: uppercase; color: #0a0a0a; }
-    .docType__no   { font-size: 12px; color: #555; margin-top: 6px; font-weight: 700; }
-    .docType__date { font-size: 11px; color: #777; margin-top: 3px; }
-    .docBlock { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
-    .docBox { border: 1px solid #ebebeb; border-radius: 10px; padding: 12px 14px; }
-    .docBox__title { font-weight: 900; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: .5px; color: #888; }
-    .docBox__text  { font-size: 11px; color: #222; white-space: pre-line; line-height: 1.5; }
-    .docTable { margin-top: 18px; border: 1px solid #ebebeb; border-radius: 10px; overflow: hidden; }
-    .docTableHead, .docTableRow { display: grid; grid-template-columns: 1fr 90px 110px 110px; gap: 10px; padding: 10px 14px; align-items: center; }
-    .docTableHead { background: #0a0a0a; color: #f5a623; font-weight: 900; font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; }
-    .docTableRow { border-top: 1px solid #ebebeb; font-size: 11px; }
-    .docTableRow .right { text-align: right; }
-    .desc { white-space: pre-line; }
-    .docTotals { display: flex; justify-content: flex-end; margin-top: 16px; }
-    .totalsBox { width: 290px; border: 1px solid #ebebeb; border-radius: 10px; overflow: hidden; }
-    .totalsLine { display: flex; justify-content: space-between; font-size: 11px; padding: 8px 14px; border-bottom: 1px solid #f0f0f0; }
-    .totalsLine:last-child { border-bottom: none; background: #0a0a0a; color: #f5a623; font-weight: 900; font-size: 13px; }
-    .totalsLine strong { font-weight: 800; }
-    .docNotes { margin-top: 16px; font-size: 11px; color: #444; white-space: pre-line; border-left: 3px solid #f5a623; padding-left: 10px; line-height: 1.5; }
-    .docFooter { margin-top: 18px; border-top: 1px solid #ebebeb; padding-top: 10px; font-size: 10px; color: #777; white-space: pre-line; line-height: 1.5; }
-  </style>
-</head>
-<body>
-  <div class="docPaper">${html}</div>
-  <script>
-    var go = function(){ setTimeout(function(){ window.print(); }, 250); };
-    if(document.fonts && document.fonts.ready){ document.fonts.ready.then(go); }
-    else { setTimeout(go, 900); }
-  <\/script>
-</body>
-</html>`);
-  w.document.close();
-  return true;
+function renderClients(){
+  const tbody = document.querySelector("#clientTable tbody");
+  const q = ($("clientSearch").value||"").toLowerCase().trim();
+  const items = (store.clients||[]).filter(c=> !q || (c.name||"").toLowerCase().includes(q) || (c.email||"").toLowerCase().includes(q))
+    .sort((a,b)=>(a.name||"").localeCompare(b.name||"", "fr"));
+  tbody.innerHTML = "";
+  $("clientEmpty").hidden = items.length!==0;
+  items.forEach(c=>{
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${escapeHTML(c.name||"")}</strong><div class="muted" style="margin-top:4px;white-space:pre-line">${escapeHTML(c.address||"")}</div></td>
+      <td>${escapeHTML(c.email||"")}</td>
+      <td>${c.type==="pro" ? '<span class="badge badge--q">Pro</span>' : '<span class="badge">Particulier</span>'}</td>
+      <td style="text-align:right;white-space:nowrap">${fmtEUR(clientBilled(c))}</td>
+      <td style="text-align:right;white-space:nowrap">
+        <button class="btn btn--ghost" data-edit type="button">Modifier</button>
+        <button class="btn btn--ghost" data-q type="button">Devis</button>
+        <button class="btn" data-i type="button">Facture</button>
+      </td>`;
+    tr.querySelector("[data-edit]").addEventListener("click", ()=> openClientModal(c, false));
+    const start = (type)=>{ flushSave(); doc = emptyDoc(type); applyClientToDoc(c, false); route("editor"); };
+    tr.querySelector("[data-q]").addEventListener("click", ()=> start("quote"));
+    tr.querySelector("[data-i]").addEventListener("click", ()=> start("invoice"));
+    tbody.appendChild(tr);
+  });
 }
 
-async function downloadCurrentPDF(){
-  if(editorState.cName) saveCurrentToHistory();
-  return await generatePDFFromState(structuredClone(editorState));
+function renderClientPick(){
+  const pick = $("clientPick");
+  const list = [...(store.clients||[])].sort((a,b)=>(a.name||"").localeCompare(b.name||"", "fr"));
+  pick.innerHTML = `<option value="">— Choisir un client —</option>` + list.map(c=>`<option value="${escapeHTML(c.id)}">${escapeHTML(c.name||"")}</option>`).join("");
+  pick.value = doc.clientId && getClient(doc.clientId) ? doc.clientId : "";
 }
 
-function buildEmail(doc){
-  const typeLabel = doc.type==="quote" ? "Devis" : "Facture";
-  const totals = calcTotals(doc);
-  const vars = {
-    type: typeLabel,
-    no: doc.docNo || "",
-    date: formatFR(doc.docDate) || "",
-    client: doc.cName || "",
-    total: fmtEUR(totals.total),
-    brand: store.settings.brand || ""
-  };
-
-  const subject = applyTemplate(store.template.subject, vars);
-  const body = applyTemplate(store.template.body, vars);
-
-  return { to: doc.cEmail || "", subject, body };
+function applyClientToDoc(c, sync=true){
+  doc.clientId = c.id;
+  doc.cName = c.name || "";
+  doc.cEmail = c.email || "";
+  doc.cAddress = c.address || "";
+  doc.clientType = c.type || "particulier";
+  doc.clientVat = c.vat || "";
+  if(sync && currentRoute==="editor"){ syncEditorToUI(); onEdit(); }
+  else scheduleSave();
 }
 
-function applyTemplate(str, vars){
-  return String(str||"").replace(/\{(type|no|date|client|total|brand)\}/g, (_,k)=> vars[k] ?? "");
+/* =========================================================
+   Paramètres
+========================================================= */
+const SETTINGS_FIELDS = {
+  sBrand:"brand", sLegalName:"legalName", sStatus:"status", sSiret:"siret", sApe:"ape",
+  sEmail:"email", sPhone:"phone", sAddress:"address", sVatMode:"vatMode", sVatRate:"vatRate",
+  sVatMention:"vatMention", sPayDelay:"payDelay", sQuoteValidity:"quoteValidity", sPayTerms:"payTerms",
+  sIban:"iban", sLateFee:"lateFee", sRecoveryFee:"recoveryFee", sFooter:"footer"
+};
+const NUMERIC_SETTINGS = ["vatRate","payDelay","quoteValidity"];
+
+function initSettings(){
+  $("btnSaveSettings").addEventListener("click", ()=>{
+    Object.entries(SETTINGS_FIELDS).forEach(([id,key])=>{
+      const v = $(id).value.trim();
+      store.settings[key] = NUMERIC_SETTINGS.includes(key) ? toNum(v) : v;
+    });
+    if(!store.settings.vatMention) store.settings.vatMention = DEFAULT_VAT_MENTION;
+    if(!store.settings.quoteValidity) store.settings.quoteValidity = 30;
+    saveStore();
+    syncSettingsToUI();
+    toast("Paramètres sauvegardés ✅", "ok");
+  });
+  $("btnResetTemplate").addEventListener("click", ()=>{
+    store.template = structuredClone(DEFAULTS.template);
+    saveStore(); syncSettingsToUI(); toast("Modèle réinitialisé");
+  });
+  $("btnSaveTemplate").addEventListener("click", ()=>{
+    store.template.subject = $("tSubject").value;
+    store.template.body = $("tBody").value;
+    saveStore(); toast("Modèle sauvegardé ✅", "ok");
+  });
 }
 
-function gmailUrl(to, subject, body){
-  return "https://mail.google.com/mail/?view=cm&fs=1"
-    + `&to=${encodeURIComponent(to||"")}`
-    + `&su=${encodeURIComponent(subject||"")}`
-    + `&body=${encodeURIComponent(body||"")}`;
+function syncSettingsToUI(){
+  Object.entries(SETTINGS_FIELDS).forEach(([id,key])=>{ $(id).value = store.settings[key] ?? ""; });
+  $("tSubject").value = store.template.subject || "";
+  $("tBody").value = store.template.body || "";
+  const S = store.settings;
+  const missing = [!S.legalName&&"nom légal", !S.siret&&"SIRET", !S.address&&"adresse"].filter(Boolean);
+  $("settingsCheck").textContent = missing.length ? `Manquant : ${missing.join(", ")}` : "Mentions obligatoires complètes ✓";
 }
 
-async function sendFlow(){
-  // To avoid popup blocked: open blank sync, then redirect after pdf done.
-  const w = window.open("about:blank", "_blank");
-
-  const ok = await downloadCurrentPDF();
-
-  const email = buildEmail(editorState);
-  const url = gmailUrl(email.to, email.subject, email.body);
-
-  if(w) w.location.href = url;
-  else window.open(url, "_blank");
-
-  toast(ok ? "PDF téléchargé ✅ Glisse-le dans Gmail" : "Gmail ouvert ✅ (PDF via impression si besoin)");
-}
-
-/* -------------------------
+/* =========================================================
    Export / Import
-------------------------- */
+========================================================= */
 function exportJSON(){
-  const data = {
-    ...store,
-    exportedAt: new Date().toISOString(),
-    version: 2
-  };
-  const blob = new Blob([JSON.stringify(data,null,2)], {type:"application/json"});
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `jd_facturation_export_${new Date().toISOString().slice(0,10)}.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-  toast("Export téléchargé");
+  flushSave();
+  store.lastExportAt = new Date().toISOString();
+  saveStore();
+  const data = { ...store, exportedAt: store.lastExportAt, version: 3 };
+  downloadBlob(new Blob([JSON.stringify(data,null,2)], {type:"application/json"}), `jd_facturation_export_${todayISO()}.json`);
+  toast("Sauvegarde téléchargée ✅ Range-la dans un dossier sûr", "ok");
+  if(currentRoute==="dashboard") renderDashboard();
 }
 
 async function importJSON(ev){
   const file = ev.target.files?.[0];
   ev.target.value = "";
   if(!file) return;
-
   try{
-    const txt = await file.text();
-    const data = JSON.parse(txt);
+    const data = JSON.parse(await file.text());
+    const incoming = { history: Array.isArray(data.history) ? data.history : [], clients: Array.isArray(data.clients) ? data.clients : [], seq:{}, counters:data.counters||{}, settings:{}, seqInit:true };
+    migrate(incoming);
 
-    // Merge history by (type,no)
-    const incoming = Array.isArray(data.history) ? data.history : [];
+    const keyOf = h=> h.id || `${h.type}::${h.no}`;
     const map = new Map();
-    [...store.history, ...incoming].forEach(h=>{
-      const key = `${h.type}::${h.no}`;
-      if(!map.has(key)) map.set(key, h);
-      else{
-        // keep newest
-        const a = map.get(key);
-        const keep = (new Date(h.createdAt||0) > new Date(a.createdAt||0)) ? h : a;
-        map.set(key, keep);
-      }
+    [...store.history, ...incoming.history].forEach(h=>{
+      const k = keyOf(h);
+      const a = map.get(k);
+      if(!a || String(h.updatedAt||h.createdAt||"") > String(a.updatedAt||a.createdAt||"")) map.set(k, h);
     });
+    store.history = [...map.values()];
+    store.history.forEach(syncEntry);
 
-    store.history = [...map.values()].sort((a,b)=> new Date(b.createdAt||0) - new Date(a.createdAt||0));
-    store.settings = deepMerge(store.settings, data.settings||{});
-    store.template = deepMerge(store.template, data.template||{});
-    store.counters = deepMerge(store.counters, data.counters||{});
+    const cmap = new Map();
+    [...store.clients, ...incoming.clients].forEach(c=>{ if(c && c.id) cmap.set(c.id, c); });
+    store.clients = [...cmap.values()];
+
+    if(data.settings) store.settings = deepMerge(store.settings, data.settings);
+    if(data.template) store.template = deepMerge(store.template, data.template);
+    if(data.seq) Object.entries(data.seq).forEach(([k,v])=>{ store.seq[k] = Math.max(store.seq[k]||0, toNum(v)); });
+    // Les numéros importés repoussent la séquence
+    const y = new Date().getFullYear();
+    ["quote","invoice"].forEach(t=>{ store.seq[`${t}-${y}`] = Math.max(store.seq[`${t}-${y}`]||0, maxSeqInHistory(store.history, t, y)); });
 
     saveStore();
     historyPage = 0;
-    renderAll();
-    toast("Import OK ✅");
+    route(currentRoute==="editor" ? "dashboard" : currentRoute, {push:false});
+    toast(`Import OK ✅ ${incoming.history.length} document(s)`, "ok");
   }catch(e){
     console.error(e);
-    toast("Import impossible (JSON invalide)");
+    toast("Import impossible (fichier JSON invalide)", "error");
   }
 }
 
-/* -------------------------
+/* =========================================================
    Utils
-------------------------- */
+========================================================= */
 let toastTimer;
 function toast(msg, type){
   const el = $("toast");
   el.textContent = msg;
-  el.className = "toast is-show" + (type ? " toast--" + type : "");
+  el.className = "toast is-show" + (type ? " toast--"+type : "");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(()=> el.classList.remove("is-show"), 2200);
+  toastTimer = setTimeout(()=> el.classList.remove("is-show"), type==="error" ? 4000 : 2600);
 }
 
-function setAutoSaveStatus(state){
-  const el = $("autoSaveStatus");
-  if(!el) return;
-  const txt = el.querySelector(".autoSaveStatus__text");
-  el.dataset.state = state;
-  if(txt){
-    if(state === "saved")   txt.textContent = "Sauvegardé";
-    else if(state === "saving") txt.textContent = "Sauvegarde…";
-    else if(state === "unsaved") txt.textContent = "Brouillon";
-  }
-}
-
-function saveDraft(){
-  try{ localStorage.setItem(DRAFT_KEY, JSON.stringify(editorState)); }catch(e){ console.warn("draft save failed", e); }
-  setAutoSaveStatus("saved");
-}
-
-function scheduleDraftSave(){
-  setAutoSaveStatus("unsaved");
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(saveDraft, 1500);
-}
-
-function schedulePreview(){
-  clearTimeout(previewTimer);
-  previewTimer = setTimeout(renderPreview, 120);
-}
-
-function hasDraft(){
-  return editorState.status === "draft" && (
-    !!editorState.cName ||
-    !!editorState.docNo ||
-    (editorState.lines||[]).some(l => toNum(l.price) > 0 || (l.desc && l.desc !== "Prestation"))
-  );
-}
-
-function toNum(v){
-  const n = Number(String(v??"").replace(",", "."));
-  return Number.isFinite(n) ? n : 0;
-}
-function round2(n){ return Math.round((n + Number.EPSILON) * 100) / 100; }
-function fmtEUR(n){
-  const v = toNum(n);
-  return v.toLocaleString("fr-FR", {style:"currency", currency:"EUR"});
-}
-function fmtNum(n){
-  const v = toNum(n);
-  return v.toLocaleString("fr-FR", {maximumFractionDigits: 2});
-}
-function formatFR(isoDate){
-  if(!isoDate) return "";
-  // Accept YYYY-MM-DD
-  const m = String(isoDate).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if(!m) return isoDate;
-  return `${m[3]}/${m[2]}/${m[1]}`;
-}
-function escapeHTML(s){
-  return String(s??"")
-    .replaceAll("&","&amp;")
-    .replaceAll("<","&lt;")
-    .replaceAll(">","&gt;")
-    .replaceAll('"',"&quot;")
-    .replaceAll("'","&#039;");
-}
-
-
-function finalizeDocument(){
-  if(editorState.status === "final") return;
-  if(!editorState.docNo){
-    editorState.docNo = nextNumber(editorState.type);
-  }
-  editorState.status = "final";
-  editorState.finalizedAt = new Date().toISOString();
-  saveCurrentToHistory();
-  syncEditorToUI(); setLockedUI(editorState.status==="final");
-  toast("Document finalisé");
-}
-
-function cancelDocument(){
-  editorState.status = "cancelled";
-  saveCurrentToHistory();
-  syncEditorToUI(); setLockedUI(editorState.status==="final");
-  toast("Document annulé");
-}
-
-function duplicateDocument(){
-  const copy = JSON.parse(JSON.stringify(editorState));
-  copy.status = "draft";
-  copy.docNo = "";
-  copy.finalizedAt = null;
-  editorState = copy;
-  syncEditorToUI(); setLockedUI(editorState.status==="final");
-  toast("Document dupliqué");
-}
-
-
-function setLockedUI(locked){
-  const editor = $("view-editor");
-  if(!editor) return;
-  editor.querySelectorAll("input, textarea, select, button").forEach(el=>{
-    if(el.id === "btnReset") return;
-    el.disabled = locked;
-  });
+function downloadBlob(blob, name){
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(()=> URL.revokeObjectURL(a.href), 1000);
 }
 
 function uid(){
-  return (crypto && crypto.randomUUID) ? crypto.randomUUID() : ("id-"+Math.random().toString(16).slice(2)+Date.now());
+  return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ("id-"+Math.random().toString(16).slice(2)+Date.now());
 }
-
-function upsertClient(client){
-  const arr = store.clients || (store.clients=[]);
-  const idx = arr.findIndex(c=>c.id===client.id);
-  if(idx>=0) arr[idx]=client;
-  else arr.unshift(client);
-  saveStore();
+function toNum(v){
+  const n = Number(String(v??"").replace(",", ".").replace(/\s/g,""));
+  return Number.isFinite(n) ? n : 0;
 }
-function deleteClient(id){
-  store.clients = (store.clients||[]).filter(c=>c.id!==id);
-  saveStore();
+function round2(n){ return Math.round((n + Number.EPSILON) * 100) / 100; }
+function fmtEUR(n){ return toNum(n).toLocaleString("fr-FR", {style:"currency", currency:"EUR"}); }
+function fmtNum(n){ return toNum(n).toLocaleString("fr-FR", {maximumFractionDigits:2}); }
+function pad2(n){ return String(n).padStart(2,"0"); }
+function todayISO(){ const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`; }
+function addDays(iso, days){
+  const [y,m,d] = String(iso).split("-").map(Number);
+  const dt = new Date(y, (m||1)-1, d||1);
+  dt.setDate(dt.getDate() + (Number(days)||0));
+  return `${dt.getFullYear()}-${pad2(dt.getMonth()+1)}-${pad2(dt.getDate())}`;
 }
-function getClient(id){
-  return (store.clients||[]).find(c=>c.id===id) || null;
+function formatFR(iso){
+  if(!iso) return "";
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso);
 }
-
-function initClientsUI(){
-  const table = document.querySelector("#clientTable tbody");
-  const empty = $("clientEmpty");
-  const search = $("clientSearch");
-  const modal = $("clientModal");
-  const closeBtn = $("clientModalClose");
-  const addBtn = $("btnAddClient");
-  const saveBtn = $("btnSaveClient");
-  const delBtn = $("btnDeleteClient");
-  const manageBtn = $("btnManageClients");
-  const pick = $("clientPick");
-
-  let editingId = null;
-
-  const openModal = (client=null)=>{
-    editingId = client ? client.id : null;
-    $("clientModalTitle").textContent = client ? "Modifier client" : "Nouveau client";
-    $("clName").value = client?.name || "";
-    $("clEmail").value = client?.email || "";
-    $("clAddress").value = client?.address || "";
-    $("clType").value = client?.type || "particulier";
-    $("clVat").value = client?.vat || "";
-    delBtn.hidden = !client;
-    modal.hidden = false;
-  };
-  const closeModal = ()=>{ modal.hidden = true; };
-
-  const render = ()=>{
-    const q = (search?.value || "").toLowerCase().trim();
-    const items = (store.clients||[]).filter(c=>{
-      if(!q) return true;
-      return (c.name||"").toLowerCase().includes(q) || (c.email||"").toLowerCase().includes(q);
-    });
-    table.innerHTML = "";
-    empty.hidden = items.length!==0;
-    items.forEach(c=>{
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td><strong>${escapeHTML(c.name||"")}</strong><div class="muted" style="margin-top:6px;white-space:pre-line">${escapeHTML(c.address||"")}</div></td>
-        <td>${escapeHTML(c.email||"")}</td>
-        <td>${c.type==="pro" ? '<span class="badge">Pro</span>' : '<span class="badge">Particulier</span>'}</td>
-        <td style="text-align:right">
-          <button class="btn btn--ghost" data-edit="${c.id}">Modifier</button>
-          <button class="btn" data-use="${c.id}">Utiliser</button>
-        </td>`;
-      table.appendChild(tr);
-    });
-
-    // bind row actions
-    table.querySelectorAll("[data-edit]").forEach(b=> b.addEventListener("click", ()=> openModal(getClient(b.dataset.edit))));
-    table.querySelectorAll("[data-use]").forEach(b=> b.addEventListener("click", ()=>{
-      const c = getClient(b.dataset.use);
-      if(!c) return;
-      // apply to current doc
-      applyClientToDoc(c);
-      route(editorState.type);
-      toast("Client appliqué");
-    }));
-
-    renderClientPick();
-  };
-
-  const renderClientPick = ()=>{
-    if(!pick) return;
-    const current = pick.value;
-    pick.innerHTML = `<option value="">— Choisir —</option>` + (store.clients||[]).map(c=>`<option value="${c.id}">${escapeHTML(c.name||"")}</option>`).join("");
-    if(current) pick.value = current;
-  };
-
-  const applyClientToDoc = (c)=>{
-    $("cName").value = c.name || "";
-    $("cEmail").value = c.email || "";
-    $("cAddress").value = c.address || "";
-    editorState.cName = $("cName").value;
-    editorState.cEmail = $("cEmail").value;
-    editorState.cAddress = $("cAddress").value;
-    editorState.clientId = c.id;
-    editorState.clientType = c.type || "particulier";
-    editorState.clientVat = c.vat || "";
-    renderPreview();
-  };
-
-  if(search) search.addEventListener("input", render);
-  if(addBtn) addBtn.addEventListener("click", ()=> openModal(null));
-  if(closeBtn) closeBtn.addEventListener("click", closeModal);
-  if(modal) modal.addEventListener("click", (e)=>{ if(e.target===modal) closeModal(); });
-
-  if(saveBtn) saveBtn.addEventListener("click", ()=>{
-    const c = {
-      id: editingId || uid(),
-      name: $("clName").value.trim(),
-      email: $("clEmail").value.trim(),
-      address: $("clAddress").value.trim(),
-      type: $("clType").value,
-      vat: $("clVat").value.trim(),
-      updatedAt: new Date().toISOString(),
-    };
-    if(!c.name){ toast("Nom client obligatoire"); return; }
-    upsertClient(c);
-    closeModal();
-    render();
-    toast("Client enregistré");
-  });
-
-  if(delBtn) delBtn.addEventListener("click", ()=>{
-    if(!editingId) return;
-    deleteClient(editingId);
-    closeModal();
-    render();
-    toast("Client supprimé");
-  });
-
-  if(manageBtn) manageBtn.addEventListener("click", ()=> route("clients"));
-
-  if(pick) pick.addEventListener("change", ()=>{
-    const id = pick.value;
-    const c = id ? getClient(id) : null;
-    if(c) applyClientToDoc(c);
-    else{
-      editorState.clientId = "";
-      // do not wipe fields
-    }
-  });
-
-  // initial
-  render();
-}
-
-function convertCurrentQuoteToInvoice(){
-  if(editorState.type !== "quote"){ toast("Ouvre un devis d'abord"); return; }
-  // duplicate into invoice draft
-  const copy = JSON.parse(JSON.stringify(editorState));
-  copy.type = "invoice";
-  copy.status = "draft";
-  copy.docNo = "";
-  copy.finalizedAt = null;
-  editorState = copy;
-  // update docType select
-  $("docType").value = "invoice";
-  syncEditorToUI();
-  renderLines();
-  renderPreview();
-  toast("Facture créée depuis devis");
+function escapeHTML(s){
+  return String(s??"")
+    .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;").replaceAll("'","&#039;");
 }

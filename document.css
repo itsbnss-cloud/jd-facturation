@@ -14,7 +14,7 @@
   justify-content: space-between;
   align-items: flex-start;
   gap: 20px;
-  border-bottom: 2px solid #f5a623;
+  border-bottom: 2px solid #ffae00;
   padding-bottom: 16px;
 }
 
@@ -58,7 +58,7 @@
 }
 .docTableHead {
   background: #0a0a0a;
-  color: #f5a623;
+  color: #ffae00;
   font-weight: 900;
   font-size: 10.5px;
   text-transform: uppercase;
@@ -85,7 +85,7 @@
 .totalsLine:last-child {
   border-bottom: none;
   background: #0a0a0a;
-  color: #f5a623;
+  color: #ffae00;
   font-weight: 900;
   font-size: 13px;
 }
@@ -96,7 +96,7 @@
   font-size: 11px;
   color: #444;
   white-space: pre-line;
-  border-left: 3px solid #f5a623;
+  border-left: 3px solid #ffae00;
   padding-left: 10px;
   line-height: 1.5;
 }
@@ -114,3 +114,42 @@
 @media print {
   body { background: #fff !important; }
 }
+
+/* ── v3 ── */
+.docPaper--export { width: 794px; border-radius: 0; box-shadow: none; overflow: visible; background: #fff; }
+.docStamp {
+  display: inline-block; margin-top: 8px; padding: 4px 10px; border-radius: 6px;
+  font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .6px;
+}
+.docStamp--draft  { color: #b45309; border: 1px dashed #ffae00; background: #fff8eb; }
+.docStamp--paid   { color: #15803d; border: 1.5px solid #22c55e; background: #f0fdf4; }
+.docStamp--cancel { color: #be123c; border: 1.5px solid #e11d48; background: #fff1f2; }
+
+.totalsLine--grand {
+  border-bottom: none; background: #0a0a0a; color: #ffae00 !important;
+  font-weight: 900; font-size: 13px;
+}
+.totalsLine:last-child { background: #0a0a0a; color: #ffae00; }
+.docVatMention { margin-top: 6px; font-size: 10px; color: #555; text-align: right; font-style: italic; }
+
+.docConditions {
+  margin-top: 16px; font-size: 10px; color: #555; line-height: 1.55;
+  background: #fafafa; border: 1px solid #f0f0f0; border-radius: 10px; padding: 10px 14px;
+}
+.docConditions__title { font-weight: 900; font-size: 10px; text-transform: uppercase; letter-spacing: .5px; color: #888; margin-bottom: 4px; }
+
+.docSign { display: flex; justify-content: flex-end; margin-top: 16px; }
+.docSign__box { width: 290px; height: 110px; border: 1px dashed #cfcfcf; border-radius: 10px; padding: 10px 14px; }
+.docSign__title { font-weight: 900; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: #111; }
+.docSign__text { font-size: 9.5px; color: #888; margin-top: 4px; }
+
+/* ── DA site Jeune Designer ── */
+@font-face { font-family: "Moga"; src: url("./fonts/moga.otf") format("opentype"); font-display: swap; }
+.docType__title { font-family: "Moga", "Impact", sans-serif; font-weight: 400; font-size: 40px; line-height: .9; letter-spacing: 0; }
+.docType__no { color: #0a0a0a; font-size: 12.5px; }
+.docBrand__name { font-family: "Moga", "Impact", sans-serif; font-weight: 400; font-size: 22px; letter-spacing: .3px; text-transform: uppercase; line-height: 1; }
+.docHeader { border-bottom: 3px solid #0a0a0a; }
+.docTableHead { color: #f8ecd6; }
+.docTableHead > div:first-child { color: #ffae00; }
+.totalsLine--grand, .totalsLine:last-child { color: #ffae00 !important; }
+.docNotes { border-left-color: #ffae00; }

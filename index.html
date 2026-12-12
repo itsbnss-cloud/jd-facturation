@@ -15,35 +15,26 @@
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
-        <img class="brand__logo" src="./logojd.svg" alt="Logo" onerror="this.style.display='none'" />
-        <div class="brand__txt">
-          <div class="brand__title">JD Facturation</div>
-          <div class="brand__sub">Local • Simple • Rapide</div>
-        </div>
+        <img class="brand__logo" src="./logo-jd.png" alt="Jeune Designer" />
+        <div class="brand__sub">Facturation</div>
+      </div>
+
+      <div class="sideCtas">
+        <button class="btn btn--accent btn--block" data-new="invoice" type="button"><span>Nouvelle facture</span><span class="btn__arrow" aria-hidden="true"></span></button>
+        <button class="btn btn--outline-light btn--block" data-new="quote" type="button">Nouveau devis</button>
       </div>
 
       <nav class="nav" aria-label="Navigation">
-        <button class="nav__item" data-route="dashboard"><span class="nav__dot"></span> Tableau de bord
-        </button>
-        <button class="nav__item" data-route="quote"><span class="nav__dot"></span> Nouveau devis
-        </button>
-        <button class="nav__item" data-route="invoice"><span class="nav__dot"></span> Nouvelle facture
-        </button>
-        <button class="nav__item" data-route="history"><span class="nav__dot"></span> Historique
-        </button>
-        <button class="nav__item" data-route="clients">
-          <span class="nav__dot"></span><span class="nav__ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-          <span>Clients</span>
-        </button>
-
-        <button class="nav__item" data-route="settings"><span class="nav__dot"></span> Paramètres
-        </button>
+        <button class="nav__item" data-route="dashboard"><span class="nav__idx">01</span> Tableau de bord</button>
+        <button class="nav__item" data-route="history"><span class="nav__idx">02</span> Historique</button>
+        <button class="nav__item" data-route="clients"><span class="nav__idx">03</span> Clients</button>
+        <button class="nav__item" data-route="settings"><span class="nav__idx">04</span> Paramètres</button>
       </nav>
 
       <div class="sidebar__footer">
         <div class="hint">
-          <div class="hint__title">Astuce</div>
-          <div class="hint__text">Le bouton <b>Envoyer</b> télécharge le PDF puis ouvre Gmail avec un message pré-rempli. Il te reste juste à glisser le PDF.</div>
+          <div class="hint__title">Comment ça marche</div>
+          <div class="hint__text">Tout s'enregistre tout seul. Le numéro est attribué quand tu <b>émets</b> le document (PDF ou Envoyer). Une facture émise est verrouillée : pour corriger, <b>Annuler</b> puis <b>Dupliquer</b>.</div>
         </div>
       </div>
     </aside>
@@ -52,73 +43,63 @@
     <main class="main">
       <header class="topbar">
         <div class="topbar__left">
-          <button class="iconBtn" id="btnMenu" aria-label="Menu" title="Menu"><img src="./icons/menu-burger.svg" alt="" /></button>
-          <div class="pageTitle" id="pageTitle">Tableau de bord</div>
-          <div class="pageMeta" id="pageMeta">Devis & factures – stockage local</div>
+          <button class="iconBtn" id="btnMenu" aria-label="Menu" title="Menu"><span></span><span></span></button>
+          <img class="topbar__logo" src="./logo-jd.png" alt="Jeune Designer" />
         </div>
         <div class="topbar__right">
-          <div class="autoSaveStatus" id="autoSaveStatus">
+          <div class="autoSaveStatus" id="autoSaveStatus" data-state="saved">
             <span class="autoSaveStatus__dot"></span>
-            <span class="autoSaveStatus__text">Sauvegardé</span>
+            <span class="autoSaveStatus__text">Enregistré</span>
           </div>
-          <button class="btn btn--ghost" id="btnExport">Exporter</button>
-          <label class="btn btn--ghost" for="importFile" style="cursor:pointer">Importer</label>
-          <input id="importFile" type="file" accept="application/json" hidden />
+          <button class="btn btn--ghost" id="btnExport" title="Sauvegarde complète de tes données (JSON)">Sauvegarder</button>
+          <label class="btn btn--ghost" for="importFile" style="cursor:pointer" title="Restaurer une sauvegarde JSON">Importer</label>
+          <input id="importFile" type="file" accept="application/json,.json" hidden />
         </div>
       </header>
 
       <section class="content">
+        <div class="pageHead">
+          <p class="kicker"><span class="kicker__line"></span><span id="pageMeta">Vue d'ensemble</span></p>
+          <h1 class="display pageTitle" id="pageTitle">Tableau de bord</h1>
+        </div>
 
         <!-- DASHBOARD -->
         <div class="view" id="view-dashboard">
+          <div id="dashAlerts" class="alerts"></div>
+
           <div class="dashLayout">
             <div class="dashMain">
-              <div class="card card--pad">
-                <div class="row row--space">
-                  <div>
-                    <div class="card__title">Derniers documents</div>
-                    <div class="muted">Clique pour recharger.</div>
-                  </div>
-                  <div class="row">
-                    <button class="btn btn--ghost" data-go="quote">Nouveau devis</button>
-                    <button class="btn" data-go="invoice">Nouvelle facture</button>
-                  </div>
+              <div class="summaryGrid">
+                <div class="miniStat">
+                  <div class="miniStat__label">À encaisser</div>
+                  <div class="miniStat__value" id="kpiDue">0 €</div>
+                  <div class="miniStat__sub" id="kpiDueSub">—</div>
                 </div>
-                <div class="list" id="recentList"></div>
-                <div class="muted" id="recentEmpty">Aucun document pour le moment.</div>
+                <div class="miniStat">
+                  <div class="miniStat__label">En retard</div>
+                  <div class="miniStat__value" id="kpiLate">0 €</div>
+                  <div class="miniStat__sub" id="kpiLateSub">—</div>
+                </div>
+                <div class="miniStat">
+                  <div class="miniStat__label">Devis en attente</div>
+                  <div class="miniStat__value" id="kpiQuotes">0 €</div>
+                  <div class="miniStat__sub" id="kpiQuotesSub">—</div>
+                </div>
               </div>
 
-              <div class="grid two" style="margin-top:14px">
-                <div class="card card--pad">
-                  <div class="card__title">Raccourcis</div>
-                  <div class="stack">
-                    <button class="btn" data-go="quote">Créer un devis</button>
-                    <button class="btn" data-go="invoice">Créer une facture</button>
-                    <button class="btn btn--ghost" data-go="history">Voir l'historique</button>
+              <div class="card card--pad" style="margin-top:14px">
+                <div class="row row--space">
+                  <div>
+                    <div class="card__title" style="margin-bottom:4px">Derniers documents</div>
+                    <div class="muted">Clique pour ouvrir.</div>
+                  </div>
+                  <div class="row">
+                    <button class="btn btn--ghost" data-new="quote">Nouveau devis</button>
+                    <button class="btn" data-new="invoice">Nouvelle facture</button>
                   </div>
                 </div>
-
-                <div class="card card--pad">
-                  <div class="card__title">Résumé</div>
-                  <div class="muted">Vue simple sur tes documents.</div>
-                  <div class="summaryGrid" style="margin-top:12px">
-                    <div class="miniStat">
-                      <div class="miniStat__label">Documents</div>
-                      <div class="miniStat__value" id="kpiDocs">0</div>
-                      <div class="miniStat__sub" id="kpiDocsSub">—</div>
-                    </div>
-                    <div class="miniStat">
-                      <div class="miniStat__label">Devis</div>
-                      <div class="miniStat__value" id="kpiQuotes">0</div>
-                      <div class="miniStat__sub" id="kpiQuotesSub">—</div>
-                    </div>
-                    <div class="miniStat">
-                      <div class="miniStat__label">Factures</div>
-                      <div class="miniStat__value" id="kpiInvoices">0</div>
-                      <div class="miniStat__sub" id="kpiInvoicesSub">—</div>
-                    </div>
-                  </div>
-                </div>
+                <div class="list" id="recentList" style="margin-top:12px"></div>
+                <div class="muted" id="recentEmpty">Aucun document pour le moment.</div>
               </div>
             </div>
 
@@ -126,37 +107,47 @@
               <div class="darkCard">
                 <div class="darkCard__top">
                   <div>
-                    <div class="darkCard__label">Total facturé</div>
-                    <div class="darkCard__value" id="kpiInvoiced">0 €</div>
-                    <div class="darkCard__sub" id="kpiInvoicedSub">Somme des factures enregistrées</div>
+                    <div class="darkCard__label">Encaissé ce mois</div>
+                    <div class="darkCard__value" id="kpiMonth">0 €</div>
+                    <div class="darkCard__sub" id="kpiMonthName">—</div>
                   </div>
                   <div class="darkCard__badge">€</div>
                 </div>
-
+                <div class="caGrid">
+                  <div><span>Mois dernier</span><b id="kpiPrevMonth">0 €</b></div>
+                  <div><span>Ce trimestre</span><b id="kpiQuarter">0 €</b></div>
+                  <div><span>Trimestre dernier</span><b id="kpiPrevQuarter">0 €</b></div>
+                  <div><span>Cette année</span><b id="kpiYear">0 €</b></div>
+                </div>
                 <div class="darkCard__hint">
-                  Astuce : finalise tes documents pour verrouiller le numéro et éviter les erreurs.
+                  Chiffre d'affaires <b>encaissé</b> (factures marquées payées, à la date du paiement) : c'est le montant à déclarer à l'URSSAF.
                 </div>
               </div>
 
               <div class="card card--pad" style="margin-top:14px">
                 <div class="card__title">Actions rapides</div>
                 <div class="stack">
-                  <button class="btn btn--ghost" data-go="settings">Mes mentions</button>
-                  <button class="btn btn--ghost" id="btnExport2">Exporter</button>
+                  <button class="btn btn--ghost" data-route-go="history">Voir l'historique</button>
+                  <button class="btn btn--ghost" id="btnLedger2">Livre des recettes (CSV)</button>
+                  <button class="btn btn--ghost" data-route-go="settings">Mes mentions</button>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- EDITOR (quote/invoice) -->
+        <!-- EDITOR -->
         <div class="view" id="view-editor">
           <div class="editor">
             <div class="editor__left">
               <div class="card card--pad">
-                <div class="card__title" id="editorTitle">Nouveau document</div>
+                <div class="row row--space" style="margin-bottom:12px">
+                  <div class="card__title" id="editorTitle" style="margin:0">Document</div>
+                  <div id="docStatus" class="row"></div>
+                </div>
+                <div class="lockNote" id="lockNote" hidden></div>
 
-                <div class="formGrid">
+                <div class="formGrid" data-lockable>
                   <div class="field">
                     <label>Type</label>
                     <select id="docType">
@@ -167,11 +158,8 @@
 
                   <div class="field">
                     <label>Numéro</label>
-                    <div class="row">
-                      <input id="docNo" placeholder="DEV-2026-0001" />
-                      <button class="btn btn--ghost" id="btnAutoNo" title="Générer automatiquement">Auto</button>
-                    </div>
-                    <div class="help">Tu peux laisser vide puis cliquer <b>Auto</b>.</div>
+                    <input id="docNo" readonly tabindex="-1" class="input--readonly" />
+                    <div class="help" id="docNoHelp">Attribué automatiquement à l'émission, sans trou dans la numérotation.</div>
                   </div>
 
                   <div class="field">
@@ -180,22 +168,21 @@
                   </div>
 
                   <div class="field">
-                    <label>Échéance / validité (option)</label>
-                    <input id="docDue" placeholder="ex: 30 jours" />
+                    <label id="dueLabel">Échéance</label>
+                    <input id="dueDate" type="date" />
                   </div>
 
-                  <!-- Client quick-pick row -->
                   <div class="field field--full clientPick-row">
-                    <label>Choisir un client enregistré</label>
+                    <label>Client enregistré</label>
                     <div class="row">
                       <select id="clientPick" style="flex:1"></select>
-                      <button class="btn btn--ghost" id="btnNewClientShortcut" title="Ajouter un nouveau client">+ Nouveau client</button>
+                      <button class="btn btn--ghost" id="btnNewClientShortcut" type="button">+ Nouveau client</button>
                     </div>
                   </div>
 
                   <div class="field">
                     <label>Client – nom</label>
-                    <input id="cName" placeholder="Nom du client" />
+                    <input id="cName" placeholder="Nom du client ou de la société" />
                   </div>
 
                   <div class="field">
@@ -203,96 +190,88 @@
                     <input id="cEmail" type="email" placeholder="client@email.com" />
                   </div>
 
+                  <div class="field">
+                    <label>Type de client</label>
+                    <select id="cType">
+                      <option value="particulier">Particulier</option>
+                      <option value="pro">Professionnel</option>
+                    </select>
+                  </div>
+
+                  <div class="field">
+                    <label>SIREN / n° TVA (si pro)</label>
+                    <input id="cVat" placeholder="123 456 789" />
+                  </div>
+
                   <div class="field field--full">
-                    <label>Client – adresse (option)</label>
-                    <textarea id="cAddress" rows="3" placeholder="Adresse du client"></textarea>
+                    <label>Client – adresse</label>
+                    <textarea id="cAddress" rows="2" placeholder="Adresse du client"></textarea>
                   </div>
                 </div>
 
                 <div class="hr"></div>
 
                 <div class="row row--space">
-                  <div class="card__title" style="margin:0">Lignes</div>
-                  <button class="btn btn--ghost" id="btnAddLine">+ Ajouter</button>
+                  <div class="card__title" style="margin:0">Prestations</div>
+                  <div class="row" data-lockable>
+                    <select id="presetPick" class="presetPick"></select>
+                    <button class="btn btn--ghost" id="btnAddLine" type="button">+ Ligne</button>
+                  </div>
                 </div>
 
-                <div class="lines" id="lines"></div>
+                <div class="lines" id="lines" style="margin-top:12px"></div>
 
                 <div class="hr"></div>
 
-                <div class="formGrid">
+                <div class="formGrid" data-lockable>
                   <div class="field field--full">
-                    <label>TVA</label>
-                    <div class="row">
-                      <label style="display:flex;align-items:center;gap:10px">
-                        <input id="vatToggle" type="checkbox" />
-                        TVA applicable
-                      </label>
-                      <div class="muted">Sinon : franchise en base (mention art. 293 B)</div>
-                    </div>
-                    <div class="help">Par défaut, c'est ton réglage dans Paramètres. Tu peux changer par document.</div>
+                    <label class="checkRow">
+                      <input id="vatToggle" type="checkbox" />
+                      <span>TVA applicable</span>
+                    </label>
+                    <div class="help">Décoché : mention « TVA non applicable, art. 293 B du CGI ». Le réglage par défaut est dans Paramètres.</div>
                   </div>
-                  <div class="field">
+                  <div class="field" id="taxRateField">
                     <label>Taux TVA (%)</label>
                     <input id="taxRate" type="number" min="0" step="1" value="0" />
                   </div>
-
                   <div class="field">
                     <label>Remise (€)</label>
-                    <div class="stepper">
-                      <button class="btnMini" type="button" id="discMinus">-5</button>
-                      <input id="discount" type="number" step="5" value="0" />
-                      <button class="btnMini" type="button" id="discPlus">+5</button>
-                    </div>
+                    <input id="discount" type="number" min="0" step="5" value="0" />
                   </div>
                   <div class="field">
-                    <label>Acompte (€)</label>
-                    <div class="stepper">
-                      <button class="btnMini" type="button" id="depMinus">-5</button>
-                      <input id="deposit" type="number" step="5" value="0" />
-                      <button class="btnMini" type="button" id="depPlus">+5</button>
-                    </div>
+                    <label>Acompte versé (€)</label>
+                    <input id="deposit" type="number" min="0" step="5" value="0" />
                   </div>
-                  <div class="field">
+                  <div class="field field--full">
                     <label>Notes (option)</label>
-                    <input id="notes" placeholder="Merci, conditions, etc." />
+                    <textarea id="notes" rows="2" placeholder="Délais, conditions particulières, remerciements…"></textarea>
                   </div>
                 </div>
 
                 <div class="actionsBar">
-                  <button class="btn btn--ghost" id="btnReset">Réinitialiser</button>
-                  <div class="actionsBar__right">
-                    <button class="btn btn--ghost" id="btnSave">Enregistrer</button>
-                    <button class="btn" id="btnPdf">Télécharger PDF</button>
-                    <button class="btn btn--ghost js-quoteOnly" id="btnConvert" title="Créer une facture à partir de ce devis">Devis → Facture</button>
-                    <button class="btn btn--accent" id="btnSend">Envoyer</button>
-                  </div>
+                  <div class="actionsBar__left" id="actionsLeft"></div>
+                  <div class="actionsBar__right" id="actionsRight"></div>
                 </div>
 
-                <div class="muted" id="sendHint">"Envoyer" télécharge d'abord le PDF puis ouvre Gmail avec objet + message pré-remplis.</div>
-
-                <!-- Keyboard shortcut legend -->
                 <div class="shortcuts-hint">
-                  <span>Ctrl+S Enregistrer</span>
+                  <span>Enregistrement automatique</span>
                   <span class="shortcuts-hint__sep">•</span>
-                  <span>Ctrl+P Télécharger PDF</span>
+                  <span>⌘/Ctrl+S pour forcer</span>
                 </div>
               </div>
             </div>
 
-            <button class="btn btn--ghost mob-preview-btn" id="btnTogglePreview">Voir l'aperçu ▼</button>
+            <button class="btn btn--ghost mob-preview-btn" id="btnTogglePreview" type="button">Voir l'aperçu ▼</button>
 
             <div class="editor__right">
-              <div class="card card--pad">
+              <div class="card card--pad editor__sticky">
                 <div class="row row--space">
-                  <div class="card__title">Aperçu</div>
-                  <div class="pill" id="totalsPill">Total: 0 €</div>
+                  <div class="card__title" style="margin:0">Aperçu</div>
+                  <div class="pill" id="totalsPill">Total : 0 €</div>
                 </div>
-
-                <div class="docWrap">
-                  <div id="docPaper" class="docPaper" aria-label="Aperçu du document">
-                    <!-- rendu dynamique -->
-                  </div>
+                <div class="docWrap" style="margin-top:12px">
+                  <div id="docPaper" class="docPaper" aria-label="Aperçu du document"></div>
                 </div>
               </div>
             </div>
@@ -304,35 +283,43 @@
           <div class="card card--pad">
             <div class="row row--space">
               <div>
-                <div class="card__title">Historique</div>
-                <div class="muted">Clique un document pour le recharger, télécharger ou envoyer.</div>
+                <div class="card__title" style="margin-bottom:4px">Historique</div>
+                <div class="muted" id="historyCount">Clique un document pour l'ouvrir.</div>
               </div>
               <div class="row">
                 <select id="historyFilter">
-                  <option value="all">Tout</option>
+                  <option value="all">Tous types</option>
                   <option value="quote">Devis</option>
                   <option value="invoice">Factures</option>
                 </select>
-                <input id="historySearch" placeholder="Rechercher (numéro, client...)" />
-                <button class="btn btn--ghost" id="btnClearHistory">Vider</button>
+                <select id="historyStatus">
+                  <option value="all">Tous statuts</option>
+                  <option value="draft">Brouillons</option>
+                  <option value="unpaid">Factures à encaisser</option>
+                  <option value="late">En retard</option>
+                  <option value="paid">Payées</option>
+                  <option value="pending">Devis en attente</option>
+                  <option value="cancelled">Annulés / refusés</option>
+                </select>
+                <input id="historySearch" placeholder="Rechercher (numéro, client…)" />
+                <button class="btn btn--ghost" id="btnLedger" title="Livre des recettes : factures encaissées, pour ta compta">Livre des recettes (CSV)</button>
               </div>
             </div>
 
             <div class="table" id="historyTable"></div>
-            <div class="muted" id="historyEmpty">Aucun document enregistré.</div>
+            <div class="muted" id="historyEmpty" style="margin-top:12px">Aucun document.</div>
           </div>
         </div>
-
 
         <!-- CLIENTS -->
         <div class="view" id="view-clients">
           <div class="card card--pad">
             <div class="row row--space">
               <div>
-                <div class="card__title">Clients</div>
-                <div class="muted">Enregistre tes clients pour remplir plus vite devis et factures.</div>
+                <div class="card__title" style="margin-bottom:4px">Clients</div>
+                <div class="muted">Ajoutés automatiquement à chaque document émis. Sers-t'en pour remplir plus vite.</div>
               </div>
-              <button class="btn" id="btnAddClient">
+              <button class="btn" id="btnAddClient" type="button">
                 <img class="btn__ico" src="./icons/plus.svg" alt=""/>
                 Ajouter
               </button>
@@ -352,6 +339,7 @@
                     <th>Nom</th>
                     <th>Email</th>
                     <th>Type</th>
+                    <th style="text-align:right">Facturé</th>
                     <th style="text-align:right">Actions</th>
                   </tr>
                 </thead>
@@ -360,147 +348,114 @@
             </div>
             <div class="muted" id="clientEmpty" style="margin-top:10px" hidden>Aucun client.</div>
           </div>
-
-          <div class="modal" id="clientModal" hidden>
-            <div class="modal__card">
-              <div class="row row--space">
-                <div class="card__title" id="clientModalTitle">Nouveau client</div>
-                <button class="iconBtn" id="clientModalClose" title="Fermer">✕</button>
-              </div>
-              <div class="formGrid" style="margin-top:12px">
-                <div class="field field--full">
-                  <label>Nom / Raison sociale</label>
-                  <input id="clName" />
-                </div>
-                <div class="field">
-                  <label>Email</label>
-                  <input id="clEmail" type="email" />
-                </div>
-                <div class="field">
-                  <label>Type</label>
-                  <select id="clType">
-                    <option value="particulier">Particulier</option>
-                    <option value="pro">Professionnel</option>
-                  </select>
-                </div>
-                <div class="field field--full">
-                  <label>Adresse</label>
-                  <textarea id="clAddress" rows="4"></textarea>
-                </div>
-                <div class="field field--full">
-                  <label>TVA intracom (si pro)</label>
-                  <input id="clVat" placeholder="FR.." />
-                </div>
-              </div>
-              <div class="actionsBar" style="margin-top:14px">
-                <button class="btn btn--ghost" id="btnDeleteClient" hidden>Supprimer</button>
-                <button class="btn" id="btnSaveClient">Enregistrer</button>
-              </div>
-            </div>
-          </div>
         </div>
 
-<!-- SETTINGS -->
+        <!-- SETTINGS -->
         <div class="view" id="view-settings">
           <div class="grid two">
             <div class="card card--pad">
-              <div class="card__title">Identité</div>
+              <div class="card__title">Identité &amp; mentions légales</div>
               <div class="formGrid">
-              <div class="field field--full">
-                <label>Nom commercial / marque (affiché)</label>
-                <input id="sBrand" placeholder="Jeune Designer Studio" />
-              </div>
+                <div class="field field--full">
+                  <label>Nom commercial / marque (affiché)</label>
+                  <input id="sBrand" placeholder="Jeune Designer Studio" />
+                </div>
+                <div class="field field--full">
+                  <label>Prénom NOM (nom légal — « EI » est ajouté automatiquement)</label>
+                  <input id="sLegalName" placeholder="Prénom NOM" />
+                </div>
+                <div class="field field--full">
+                  <label>Statut / forme</label>
+                  <input id="sStatus" placeholder="Entrepreneur individuel – Micro-entreprise (Micro-BNC)" />
+                </div>
+                <div class="field">
+                  <label>SIRET</label>
+                  <input id="sSiret" placeholder="123 456 789 00012" />
+                </div>
+                <div class="field">
+                  <label>Code APE</label>
+                  <input id="sApe" placeholder="7410Z" />
+                </div>
+                <div class="field field--full">
+                  <label>Adresse</label>
+                  <textarea id="sAddress" rows="3" placeholder="Ton adresse"></textarea>
+                </div>
+                <div class="field">
+                  <label>Email</label>
+                  <input id="sEmail" type="email" placeholder="ton@email.com" />
+                </div>
+                <div class="field">
+                  <label>Téléphone (option)</label>
+                  <input id="sPhone" placeholder="+33 ..." />
+                </div>
 
-              <div class="field field--full">
-                <label>Nom / prénom (nom légal)</label>
-                <input id="sLegalName" placeholder="Prénom NOM" />
-              </div>
+                <div class="field field--full">
+                  <label>TVA par défaut</label>
+                  <select id="sVatMode">
+                    <option value="exempt">Franchise en base (TVA non applicable)</option>
+                    <option value="standard">TVA applicable</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Taux TVA (%) (si applicable)</label>
+                  <input id="sVatRate" type="number" step="1" min="0" value="20" />
+                </div>
+                <div class="field">
+                  <label>Mention TVA (si franchise)</label>
+                  <input id="sVatMention" placeholder="TVA non applicable, art. 293 B du CGI" />
+                </div>
 
-              <div class="field field--full">
-                <label>Statut / forme</label>
-                <input id="sStatus" placeholder="Entrepreneur individuel – Micro-entreprise (Micro-BNC)" />
+                <div class="field">
+                  <label>Délai de paiement (jours)</label>
+                  <input id="sPayDelay" type="number" min="0" step="1" value="30" />
+                  <div class="help">0 = paiement à réception.</div>
+                </div>
+                <div class="field">
+                  <label>Validité des devis (jours)</label>
+                  <input id="sQuoteValidity" type="number" min="1" step="1" value="30" />
+                </div>
+                <div class="field field--full">
+                  <label>Moyens de paiement acceptés</label>
+                  <input id="sPayTerms" placeholder="Virement bancaire, espèces…" />
+                </div>
+                <div class="field field--full">
+                  <label>IBAN / BIC (affiché sur les factures)</label>
+                  <input id="sIban" placeholder="FR76 …  —  BIC …" />
+                </div>
+                <div class="field">
+                  <label>Pénalités de retard</label>
+                  <input id="sLateFee" placeholder="trois fois le taux d'intérêt légal" />
+                  <div class="help">Vide = « trois fois le taux d'intérêt légal » (minimum légal).</div>
+                </div>
+                <div class="field">
+                  <label>Indemnité recouvrement (clients pro)</label>
+                  <input id="sRecoveryFee" placeholder="40 €" />
+                </div>
+                <div class="field field--full">
+                  <label>Mentions / pied de page libre (option)</label>
+                  <textarea id="sFooter" rows="2" placeholder="Autres mentions…"></textarea>
+                </div>
               </div>
-
-              <div class="field">
-                <label>SIRET</label>
-                <input id="sSiret" placeholder="123 456 789 00012" />
-              </div>
-              <div class="field">
-                <label>Code APE</label>
-                <input id="sApe" placeholder="7410Z" />
-              </div>
-
-              <div class="field field--full">
-                <label>Adresse</label>
-                <textarea id="sAddress" rows="4" placeholder="Ton adresse"></textarea>
-              </div>
-
-              <div class="field">
-                <label>Email</label>
-                <input id="sEmail" type="email" placeholder="ton@email.com" />
-              </div>
-              <div class="field">
-                <label>Téléphone (option)</label>
-                <input id="sPhone" placeholder="+33 ..." />
-              </div>
-
-              <div class="field field--full">
-                <label>TVA</label>
-                <select id="sVatMode">
-                  <option value="exempt">Franchise en base (TVA non applicable)</option>
-                  <option value="standard">TVA applicable</option>
-                </select>
-                <div class="help">Si franchise en base, la facture affichera la mention obligatoire "TVA non applicable, art. 293 B du CGI".</div>
-              </div>
-
-              <div class="field">
-                <label>Taux TVA (%) (si applicable)</label>
-                <input id="sVatRate" type="number" step="1" min="0" value="20" />
-              </div>
-              <div class="field">
-                <label>Mention TVA (si franchise)</label>
-                <input id="sVatMention" placeholder="TVA non applicable, art. 293 B du CGI" />
-              </div>
-
-              <div class="field field--full">
-                <label>Conditions de paiement (option)</label>
-                <input id="sPayTerms" placeholder="Virement bancaire / espèces…" />
-              </div>
-
-              <div class="field">
-                <label>Pénalités de retard (option)</label>
-                <input id="sLateFee" placeholder="Taux d'intérêt légal (ex: 10% / an) ou mention" />
-              </div>
-
-              <div class="field">
-                <label>Indemnité recouvrement (B2B)</label>
-                <input id="sRecoveryFee" placeholder="40 € (si client pro)" />
-              </div>
-
-              <div class="field field--full">
-                <label>Mentions / footer libre (option)</label>
-                <textarea id="sFooter" rows="3" placeholder="Autres mentions, conditions..."></textarea>
-              </div>
-</div>
               <div class="actionsBar">
-                <button class="btn btn--accent" id="btnSaveSettings">Sauvegarder</button>
+                <span class="muted" id="settingsCheck"></span>
+                <button class="btn btn--accent" id="btnSaveSettings" type="button">Sauvegarder</button>
               </div>
             </div>
 
             <div class="card card--pad">
               <div class="card__title">Modèle d'email</div>
-              <div class="muted">Tu peux personnaliser le texte envoyé dans Gmail. Variables: {type}, {no}, {date}, {client}, {total}, {brand}.</div>
+              <div class="muted">Texte pré-rempli dans Gmail. Variables : {type}, {no}, {date}, {client}, {total}, {echeance}, {brand}.</div>
               <div class="field field--full" style="margin-top:12px">
                 <label>Objet</label>
                 <input id="tSubject" />
               </div>
-              <div class="field field--full">
+              <div class="field field--full" style="margin-top:12px">
                 <label>Message</label>
                 <textarea id="tBody" rows="10"></textarea>
               </div>
               <div class="actionsBar">
-                <button class="btn btn--ghost" id="btnResetTemplate">Réinitialiser</button>
-                <button class="btn btn--accent" id="btnSaveTemplate">Sauvegarder</button>
+                <button class="btn btn--ghost" id="btnResetTemplate" type="button">Réinitialiser</button>
+                <button class="btn btn--accent" id="btnSaveTemplate" type="button">Sauvegarder</button>
               </div>
             </div>
           </div>
@@ -508,6 +463,78 @@
 
       </section>
     </main>
+  </div>
+
+  <!-- MODAL CLIENT -->
+  <div class="modal" id="clientModal" hidden>
+    <div class="modal__card">
+      <div class="row row--space">
+        <div class="card__title" id="clientModalTitle" style="margin:0">Nouveau client</div>
+        <button class="iconBtn iconBtn--always" id="clientModalClose" title="Fermer" type="button">✕</button>
+      </div>
+      <div class="formGrid" style="margin-top:12px">
+        <div class="field field--full">
+          <label>Nom / Raison sociale</label>
+          <input id="clName" />
+        </div>
+        <div class="field">
+          <label>Email</label>
+          <input id="clEmail" type="email" />
+        </div>
+        <div class="field">
+          <label>Type</label>
+          <select id="clType">
+            <option value="particulier">Particulier</option>
+            <option value="pro">Professionnel</option>
+          </select>
+        </div>
+        <div class="field field--full">
+          <label>Adresse</label>
+          <textarea id="clAddress" rows="3"></textarea>
+        </div>
+        <div class="field field--full">
+          <label>SIREN / n° TVA (si pro)</label>
+          <input id="clVat" placeholder="123 456 789" />
+        </div>
+      </div>
+      <div class="actionsBar" style="margin-top:14px">
+        <button class="btn btn--danger" id="btnDeleteClient" hidden type="button">Supprimer</button>
+        <span></span>
+        <button class="btn" id="btnSaveClient" type="button">Enregistrer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL PAIEMENT -->
+  <div class="modal" id="payModal" hidden>
+    <div class="modal__card modal__card--sm">
+      <div class="row row--space">
+        <div class="card__title" style="margin:0" id="payModalTitle">Marquer payée</div>
+        <button class="iconBtn iconBtn--always" id="payModalClose" title="Fermer" type="button">✕</button>
+      </div>
+      <div class="formGrid" style="margin-top:12px">
+        <div class="field">
+          <label>Date du paiement</label>
+          <input id="payDate" type="date" />
+        </div>
+        <div class="field">
+          <label>Moyen</label>
+          <select id="payMethod">
+            <option>Virement</option>
+            <option>Espèces</option>
+            <option>Chèque</option>
+            <option>Carte bancaire</option>
+            <option>PayPal</option>
+            <option>Autre</option>
+          </select>
+        </div>
+      </div>
+      <div class="help" style="margin-top:10px">La date du paiement détermine le mois où le montant est compté dans ton CA à déclarer.</div>
+      <div class="actionsBar" style="margin-top:14px">
+        <span></span>
+        <button class="btn btn--accent" id="btnConfirmPay" type="button">Confirmer le paiement</button>
+      </div>
+    </div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
