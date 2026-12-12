@@ -84,7 +84,7 @@ let payTargetId = null;
 let clientModalFromEditor = false;
 let clientEditingId = null;
 
-init();
+// init() est appelé tout en bas du fichier, une fois toutes les constantes définies
 
 /* =========================================================
    Init
@@ -116,6 +116,7 @@ function init(){
     const right = document.querySelector(".editor__right");
     right.classList.toggle("mob-visible");
     $("btnTogglePreview").textContent = right.classList.contains("mob-visible") ? "▲ Masquer l'aperçu" : "Voir l'aperçu ▼";
+    fitPreview();
   });
 
   initEditor();
@@ -1294,10 +1295,20 @@ function qrDataUrl(text){
   }catch(e){ console.warn("QR", e); return ""; }
 }
 
+function fitPreview(){
+  const wrap = document.querySelector(".docWrap"), paper = $("docPaper");
+  if(!wrap || !paper || !wrap.clientWidth) return;
+  const cs = getComputedStyle(wrap);
+  const avail = wrap.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  paper.style.zoom = String(Math.min(1, avail / 794));
+}
+window.addEventListener("resize", ()=> fitPreview());
+
 function renderPreview(){
   clearTimeout(previewTimer);
   if(!doc) return;
   $("docPaper").innerHTML = renderDocHTML(doc);
+  fitPreview();
   const t = calcTotals(doc);
   $("totalsPill").textContent = `Total : ${fmtEUR(t.total)}`;
 }
@@ -1646,7 +1657,7 @@ function renderDashboard(){
     return fn(py, pm-1);
   }).reduce((s,mv)=>s+mv.amount,0));
 
-  $("kpiMonth").textContent = fmtEUR(sumPaid((py,pm)=>py===y && pm===m));
+  $("kpiMonth").innerHTML = fmtBig(sumPaid((py,pm)=>py===y && pm===m));
   $("kpiMonthName").textContent = now.toLocaleDateString("fr-FR", {month:"long", year:"numeric"});
   $("kpiPrevMonth").textContent = fmtEUR(sumPaid((py,pm)=>py===prevM.y && pm===prevM.m));
   $("kpiQuarter").textContent = fmtEUR(sumPaid((py,pm)=>py===y && Math.floor(pm/3)===q));
@@ -1657,12 +1668,12 @@ function renderDashboard(){
   const late = unpaid.filter(isOverdue);
   const pendingQ = docs.filter(d=>d.type==="quote" && d.status==="sent");
   const sumRem = arr=> round2(arr.reduce((s,d)=>s+dueAmount(d),0));
-  $("kpiDue").textContent = fmtEUR(sumRem(unpaid));
+  $("kpiDue").innerHTML = fmtBig(sumRem(unpaid));
   $("kpiDueSub").textContent = unpaid.length ? `${unpaid.length} facture${unpaid.length>1?"s":""} émise${unpaid.length>1?"s":""}` : "Rien en attente";
-  $("kpiLate").textContent = fmtEUR(sumRem(late));
+  $("kpiLate").innerHTML = fmtBig(sumRem(late));
   $("kpiLateSub").textContent = late.length ? `${late.length} facture${late.length>1?"s":""} à relancer` : "Aucun retard 👌";
   $("kpiLate").closest(".miniStat").classList.toggle("miniStat--alert", late.length>0);
-  $("kpiQuotes").textContent = fmtEUR(round2(pendingQ.reduce((s,d)=>s+calcTotals(d).total,0)));
+  $("kpiQuotes").innerHTML = fmtBig(round2(pendingQ.reduce((s,d)=>s+calcTotals(d).total,0)));
   $("kpiQuotesSub").textContent = pendingQ.length ? `${pendingQ.length} devis envoyé${pendingQ.length>1?"s":""}` : "Aucun devis en attente";
 
   // Alertes
@@ -1966,6 +1977,10 @@ function toNum(v){
 }
 function round2(n){ return Math.round((n + Number.EPSILON) * 100) / 100; }
 function fmtEUR(n){ return toNum(n).toLocaleString("fr-FR", {style:"currency", currency:"EUR"}); }
+function fmtBig(n){
+  const s = fmtEUR(n).replace(/\s?€/, "");
+  return `${escapeHTML(s)}<span class="cur">€</span>`;
+}
 function fmtNum(n){ return toNum(n).toLocaleString("fr-FR", {maximumFractionDigits:2}); }
 function pad2(n){ return String(n).padStart(2,"0"); }
 function todayISO(){ const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`; }
@@ -1985,3 +2000,6 @@ function escapeHTML(s){
     .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
     .replaceAll('"',"&quot;").replaceAll("'","&#039;");
 }
+
+/* Démarrage */
+init();
